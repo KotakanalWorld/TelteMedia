@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Messenger - TelteMedia</title>
+    <!-- Теперь здесь используется logo2.png -->
+    <link rel="icon" type="image/png" href="logo2.png">
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; background: #0d1117; overflow: hidden; font-family: sans-serif; }
+        nav { background: #0a192f; display: flex; justify-content: center; padding: 15px 0; border-bottom: 1px solid #1e293b; }
+        nav a { color: #94a3b8; text-decoration: none; margin: 0 20px; font-weight: 600; font-size: 18px; transition: 0.3s; }
+        nav a:hover { color: #38bdf8; }
+        nav a.active { color: #38bdf8; border-bottom: 2px solid #38bdf8; }
+        iframe { width: 100%; height: calc(100vh - 58px); border: none; }
+    </style>
+</head>
+<body>
+    <nav>
+        <a href="index.html">Media</a>
+        <a href="rules.html">Rules</a>
+        <a href="messenger.html" class="active">Messenger</a>
+    </nav>
+    <!-- Ссылка на чат -->
+    <iframe src="https://chat-platform-332.preview.emergentagent.com"></iframe>
+</body>
+</html>
