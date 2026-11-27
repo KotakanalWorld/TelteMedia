@@ -3,8 +3,8 @@
 // NEVER put a secret key (sb_secret_..., service_role, Turnstile secret) in this file.
 window.TELTE_CONFIG = {
   supabaseUrl: "https://jgkuvgrleycggegdkcsg.supabase.co",
-  supabaseKey: "sb_publishable_REPLACE_ME",
-  turnstileSiteKey: "REPLACE_ME",
+  supabaseKey: "sb_publishable_f6lsxldlYdUnnbNsm8wqJA_Q0Rp68Q9",
+  turnstileSiteKey: "0x4AAAAAAGVWfWlg5tRZziXS",
   // The last part of each Edge Function URL.
   functions: { "login": "smooth-function", "complete-profile": "super-worker" },
   supportUrl: "https://teltemedia.forumotion.com",
