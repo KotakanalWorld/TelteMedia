@@ -116,11 +116,18 @@
     return { close: () => dialog.close(), body, el: dialog };
   }
 
+  const fileUrl = (bucket, path) => sb.storage.from(bucket).getPublicUrl(path).data.publicUrl;
+  const decor = new Map();  // user id -> badges and Premium decorations
+
   function avatar(person, size) {
     const name = (person && (person.nickname || person.name)) || "?";
     const el = h("div", { class: "avatar " + (size || "") });
-    if (person && person.avatar_path) {
-      el.append(h("img", { src: sb.storage.from("avatars").getPublicUrl(person.avatar_path).data.publicUrl, alt: "" }));
+    // Premium users may have a moving picture, which replaces the usual one.
+    const extra = person && person.id && decor.get(person.id);
+    if (extra && extra.anim) {
+      el.append(h("img", { src: fileUrl("premium", extra.anim), alt: "" }));
+    } else if (person && person.avatar_path) {
+      el.append(h("img", { src: fileUrl("avatars", person.avatar_path), alt: "" }));
     } else {
       el.textContent = Array.from(name)[0].toUpperCase();
       el.classList.add("hue" + (name.codePointAt(0) % 5));
@@ -128,5 +135,5 @@
     return el;
   }
 
-  window.UI = { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, captcha, modal, avatar };
+  window.UI = { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, captcha, modal, avatar, fileUrl, decor };
 })();

@@ -204,3 +204,25 @@ select { font: inherit; color: inherit; width: 100%; background: var(--bg); bord
 .swatch.wall-none { background: var(--bg); }
 .swatch[aria-pressed="true"] { border-color: #fff; box-shadow: 0 0 0 2px #8fb0ff; }
 .invite { font-size: 13px; }
+
+/* Premium */
+.custom-emoji { width: 1.45em; height: 1.45em; object-fit: contain; vertical-align: -0.35em; flex: none; }
+.custom-emoji.big { width: 40px; height: 40px; }
+.status-emoji { flex: none; line-height: 1; }
+.banner { height: 110px; flex: none; border-radius: 14px; overflow: hidden; }
+.banner img { width: 100%; height: 100%; object-fit: cover; }
+.fx { background-size: 300% 300%; animation: drift 7s ease-in-out infinite alternate; }
+.fx-aurora { background-image: linear-gradient(120deg, #0b2a6f, #148f93, #6a43c9, #1f9d55); }
+.fx-sunset { background-image: linear-gradient(120deg, #ff6a3d, #d6408f, #482280, #ff9f1c); }
+.fx-ocean { background-image: linear-gradient(120deg, #03224c, #0b6fa4, #12c2c9, #062a5c); }
+.fx-neon { background-image: linear-gradient(120deg, #ff00c8, #3b00ff, #00e5ff, #8b00ff); }
+.fx-gold { background-image: linear-gradient(120deg, #5f4608, #ffcc1f, #b8860b, #fff0a8); }
+@keyframes drift { from { background-position: 0% 50%; } to { background-position: 100% 50%; } }
+@media (prefers-reduced-motion: reduce) { .fx { animation: none; } }
+.swatch.fx { background-size: 300% 300%; }
+.color { display: flex; align-items: center; gap: 10px; }
+.color input[type=color] { width: 52px; height: 36px; flex: none; padding: 2px; border-radius: 8px; }
+.perks { margin: 0; padding-left: 20px; }
+details > * + * { margin-top: 10px; }
+details[open] > summary + * { margin-top: 0; }
+.composer [hidden] { display: none; }

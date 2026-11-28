@@ -1,7 +1,7 @@
 // The messenger itself.
 (function () {
   "use strict";
-  const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar } = window.UI;
+  const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar, fileUrl, decor } = window.UI;
   const C = window.TelteCrypto;
 
   // An invite link looks like https://site/#join=CODE. Remember it until the person is signed in.
@@ -22,7 +22,7 @@
   const drafts = new Map();
 
   // ---------- badges: owner = yellow hammer, admin = red shield, verified = blue check ----------
-  let badges = new Map();
+  const badges = decor;
   const ICONS = {
     owner: ["Owner", ["M12.9 2.3 21.7 11.1 18.2 14.6 15.6 12 6.1 21.5a2.1 2.1 0 0 1-3-3L12.6 9 9.4 5.8Z"]],
     admin: ["Admin", ["M12 2 20.5 5.2V11c0 5.4-3.5 9.3-8.5 11-5-1.7-8.5-5.6-8.5-11V5.2Z"]],
@@ -45,13 +45,20 @@
     const b = badges.get(userId);
     return b ? ["owner", "admin", "verified"].filter((k) => b[k]).map(icon) : [];
   }
-  const named = (name, userId) => [h("span", { class: "name-text" }, name), ...marks(userId)];
+  // The Premium status emoji stands to the left of the nickname.
+  function statusIcon(userId) {
+    const b = badges.get(userId);
+    if (b && b.status_path) return h("img", { class: "custom-emoji", src: fileUrl("premium", b.status_path), alt: "status" });
+    return b && b.status ? h("span", { class: "status-emoji" }, b.status) : null;
+  }
+  const named = (name, userId) => [statusIcon(userId), h("span", { class: "name-text" }, name), ...marks(userId)].filter(Boolean);
   const chatLabel = (c) => c.type === "dm" && c.peer ? named(chatTitle(c), c.peer.id) : [h("span", { class: "name-text" }, chatTitle(c))];
   async function refreshBadges() {
     const next = new Map((await rpc("get_badges")).map((b) => [b.id, b]));
     const changed = JSON.stringify([...next]) !== JSON.stringify([...badges]);
-    badges = next;
     if (changed) {
+      badges.clear();
+      for (const [id, b] of next) badges.set(id, b);
       renderList();
       if (current) { renderHeader(); renderMessages(); }
     }
@@ -64,6 +71,38 @@
   const may = (chat, right) => device.can_send && (chat.role === "owner" || (chat.role === "admin" && !!(chat.rights && chat.rights[right])));
   const time = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   const day = (iso) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+
+  // ---------- custom emoji ----------
+  // Inside a message a custom emoji is stored as ⟦e:ID:name⟧, so it is encrypted together with the text.
+  const TOKEN = /⟦e:([0-9a-f-]{36}):([a-z0-9_]{2,20})⟧/g;
+  const emojiCache = new Map();  // id -> picture path, or null when it no longer exists
+  let mine = { premium: false, emoji: [] };  // my Premium state
+
+  const plain = (text) => text.replace(TOKEN, ":$2:");
+  const withTokens = (text) => text.replace(/:([a-z0-9_]{2,20}):/g, (all, name) => {
+    const e = mine.premium && mine.emoji.find((x) => x.name === name);
+    return e ? "⟦e:" + e.id + ":" + name + "⟧" : all;
+  });
+
+  function rich(text) {
+    const parts = [];
+    let last = 0;
+    for (const m of text.matchAll(TOKEN)) {
+      parts.push(text.slice(last, m.index));
+      const path = emojiCache.get(m[1]);
+      parts.push(path ? h("img", { class: "custom-emoji", src: fileUrl("premium", path), alt: ":" + m[2] + ":", title: ":" + m[2] + ":" }) : ":" + m[2] + ":");
+      last = m.index + m[0].length;
+    }
+    parts.push(text.slice(last));
+    return parts;
+  }
+
+  async function loadEmoji(list) {
+    const ids = [...new Set(list.flatMap((m) => [...(m.text || "").matchAll(TOKEN)].map((x) => x[1])))].filter((id) => !emojiCache.has(id)).slice(0, 100);
+    if (!ids.length) return;
+    const found = await rpc("get_emoji", { p_ids: ids });
+    for (const id of ids) emojiCache.set(id, (found.find((e) => e.id === id) || {}).path || null);
+  }
 
   // ---------- encryption ----------
   async function loadKeys(chatId) {
@@ -144,7 +183,9 @@
         return { ...m, locked: "This message could not be verified" };
       }
     };
-    return Promise.all(rows.map(async (m) => ({ ...(await open(m)), reply: m.reply ? await open(m.reply) : null })));
+    const list = await Promise.all(rows.map(async (m) => ({ ...(await open(m)), reply: m.reply ? await open(m.reply) : null })));
+    await loadEmoji(list).catch(console.warn);
+    return list;
   }
 
   // ---------- data ----------
@@ -347,7 +388,7 @@
     renderMessages();
   }
 
-  const preview = (m) => m.locked || m.text.replace(/\s+/g, " ").slice(0, 120);
+  const preview = (m) => m.locked || plain(m.text).replace(/\s+/g, " ").slice(0, 120);
   function renderPins() {
     const pins = (current && current.pins) || [];
     els.pinned.hidden = !pins.length;
@@ -374,7 +415,7 @@
     const chat = chatById(view.id);
     const d = modal("Pinned messages", view.pins.map((m) => h("section", { class: "device" },
       h("strong", { class: "name" }, named(m.sender_name || "Deleted user", m.sender_id)),
-      h("div", { class: m.locked ? "text locked" : "text" }, m.locked || m.text),
+      h("div", { class: m.locked ? "text locked" : "text" }, m.locked || rich(m.text)),
       h("small", {}, day(m.created_at) + " · " + time(m.created_at)),
       h("div", { class: "row" },
         button("Show in chat", () => { d.close(); if (current === view) jumpTo(m.id); }),
@@ -416,7 +457,7 @@
       canWrite(chat) ? item("Reply", () => startReply(m)) : null,
       mine && !m.locked && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
       chat.type === "group" && may(chat, "pin") ? item(pinned ? "Unpin" : "Pin", () => setPin(m.id, !pinned)) : null,
-      !m.locked ? item("Copy text", async () => { await navigator.clipboard.writeText(m.text); toast("Copied"); }) : null,
+      !m.locked ? item("Copy text", async () => { await navigator.clipboard.writeText(plain(m.text)); toast("Copied"); }) : null,
       device.can_send && (mine || (chat.type !== "dm" && may(chat, "delete"))) ? item("Delete", async () => {
         if (!confirm("Delete this message for everyone?")) return;
         await rpc("delete_message", { p_message: m.id });
@@ -438,7 +479,7 @@
     view.draft = view.edit ? view.draft : els.input.value;
     view.reply = null;
     view.edit = m;
-    els.input.value = m.text;
+    els.input.value = plain(m.text);
     renderContext();
     els.input.focus();
   }
@@ -483,7 +524,7 @@
         }, named(m.sender_name || "Deleted user", m.sender_id), titleChip(m.sender_title, m.sender_color)) : null,
         m.reply_to ? h("button", { type: "button", class: "quote", onclick: () => jumpTo(m.reply_to) },
           m.reply ? [h("strong", {}, m.reply.sender_name || "Message"), h("span", {}, preview(m.reply))] : h("span", {}, "Deleted message")) : null,
-        h("div", { class: m.locked ? "text locked" : "text" }, m.locked || m.text),
+        h("div", { class: m.locked ? "text locked" : "text" }, m.locked || rich(m.text)),
         m.reactions.length ? h("div", { class: "reactions" }, m.reactions.map((r) => h("button", {
           type: "button", class: "reaction" + (r.mine ? " on" : ""), disabled: !device.can_send, onclick: () => react(m.id, r.emoji).catch(fail),
         }, r.emoji + " " + r.count))) : null,
@@ -512,6 +553,7 @@
     const slow = chat.type === "group" && chat.role === "member" && chat.slow_seconds;
     els.input.placeholder = blocked || (slow ? "Message · slow mode " + duration(chat.slow_seconds) : "Message");
     els.input.maxLength = 4000;
+    els.emoji.hidden = !(mine.premium && mine.emoji.length && !blocked);
   }
 
   const duration = (n) => n >= 3600 ? n / 3600 + " h" : n >= 60 ? n / 60 + " min" : n + " s";
@@ -608,10 +650,17 @@
         : h("p", {}, "This device is read-only."));
   }
 
+  function banner(userId) {
+    const b = badges.get(userId);
+    if (!b || (!b.banner && !b.banner_style)) return null;
+    return b.banner ? h("div", { class: "banner" }, h("img", { src: fileUrl("premium", b.banner), alt: "" }))
+      : h("div", { class: "banner fx fx-" + b.banner_style });
+  }
+
   async function personCard(userId) {
     const p = await rpc("get_profile", { p_user: userId });
     const row = (label, value) => value ? h("p", { class: "info" }, h("small", {}, label), value) : null;
-    const d = modal("Profile",
+    const d = modal("Profile", banner(userId),
       h("div", { class: "profile-head" }, avatar(p, "big"), h("h3", { class: "name" }, named(p.nickname, userId)), h("small", {}, p.online ? "online" : "offline")),
       row("Username", "@" + p.username), row("ID", String(p.public_id)), row("About", p.bio),
       p.links.length ? h("p", { class: "info" }, h("small", {}, "Links"), p.links.map((l) =>
@@ -810,7 +859,7 @@
     const mayNick = control ? device.can_nick : device.can_send;
     const mayAvatar = control ? device.can_avatar : device.can_send;
     picker.disabled = !mayAvatar;
-    const d = modal("Profile",
+    const d = modal("Profile", banner(me.id),
       h("div", { class: "profile-head" }, avatar(me, "big"), h("h3", { class: "name" }, named(me.nickname, me.id)), h("small", {}, "@" + me.username + " · ID " + me.public_id)),
       form([
         h("label", { class: "field" }, h("span", {}, "Profile picture"), picker),
@@ -955,6 +1004,178 @@
       h("p", { class: "info" }, h("small", {}, "Your safety code"), await C.fingerprint(me.public_key)));
   }
 
+  // ---------- Premium ----------
+  const THEME_KEYS = [["bg", "Background"], ["panel", "Panels"], ["accent", "Buttons and highlights"], ["bubble", "My messages"], ["text", "Text"]];
+  const DEFAULT_THEME = { bg: "#0b0e17", panel: "#121726", accent: "#1f5bff", bubble: "#0a2a99", text: "#e8ecf7" };
+  const THEMES = {
+    "Black": { bg: "#000000", panel: "#0d0d0f", accent: "#3b82f6", bubble: "#1e3a5f", text: "#f2f2f2" },
+    "Violet": { bg: "#100a1c", panel: "#1a1130", accent: "#8b4be0", bubble: "#482280", text: "#efe9fb" },
+    "Forest": { bg: "#07120d", panel: "#0e1f17", accent: "#1f9d55", bubble: "#14532d", text: "#e7f6ec" },
+    "Cherry": { bg: "#160a0e", panel: "#231017", accent: "#e0364a", bubble: "#6e1a2a", text: "#fbecee" },
+  };
+  const FX = ["aurora", "sunset", "ocean", "neon", "gold"];
+
+  // Colours are applied through CSS variables; an empty theme returns the standard look.
+  function applyTheme(theme) {
+    const root = document.documentElement.style;
+    const vars = { bg: "--bg", panel: "--panel", accent: "--blue", bubble: "--blue-deep", text: "--text" };
+    for (const [key, name] of Object.entries(vars)) {
+      if (theme && theme[key]) root.setProperty(name, theme[key]);
+      else root.removeProperty(name);
+    }
+    if (theme) {
+      root.setProperty("--raised", "color-mix(in srgb, var(--panel) 90%, var(--text))");
+      root.setProperty("--line", "color-mix(in srgb, var(--panel) 82%, var(--text))");
+    } else { root.removeProperty("--raised"); root.removeProperty("--line"); }
+  }
+
+  async function refreshStyle() {
+    mine = await rpc("get_style");
+    for (const e of mine.emoji) emojiCache.set(e.id, e.path);
+    applyTheme(mine.premium && mine.style && mine.style.theme);
+    renderComposerState();
+  }
+
+  // Uploads to the Premium folder. GIFs are sent as they are; other pictures are redrawn, which removes hidden data.
+  async function premiumUpload(file, { maxWidth, maxHeight, gifLimit, type }) {
+    if (!file) throw new Error("Choose a file");
+    let blob = file, ext = "gif";
+    if (file.type === "image/gif") {
+      if (file.size > gifLimit) throw new Error("This GIF is too big: up to " + Math.round(gifLimit / 1024) + " KB");
+    } else {
+      if (type === "gif") throw new Error("Choose a GIF");
+      if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024) throw new Error("Choose a PNG, JPG, WEBP or GIF picture");
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxWidth / bitmap.width, maxHeight / bitmap.height);
+      const canvas = h("canvas", { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+      ext = "png";
+    }
+    const path = me.id + "/" + Date.now() + "-" + Math.floor(Math.random() * 1e6) + "." + ext;
+    const { error } = await sb.storage.from("premium").upload(path, blob, { contentType: blob.type || "image/" + ext });
+    if (error) throw new Error(error.message);
+    return path;
+  }
+  const dropFile = async (path) => { if (path) await sb.storage.from("premium").remove([path]); };
+  const fileInput = (label, accept) => {
+    const input = h("input", { type: "file", accept });
+    return { input, el: h("label", { class: "field" }, h("span", {}, label), input) };
+  };
+
+  async function premiumScreen(openSection) {
+    await refreshStyle();
+    const style = mine.style || {};
+    const d = modal("Premium");
+    const reload = async (name) => { d.close(); await refreshBadges(); await premiumScreen(name); };
+    const saved = async (name) => { toast("Saved"); await reload(name); };
+    const part = (title, ...content) => { const el = section(title, ...content); el.open = title === openSection; return el; };
+    const usage = h("p", {}, "My groups: public " + mine.groups.public + " of " + mine.groups.max_public + ", private " + mine.groups.private + " of " + mine.groups.max_private);
+    if (!mine.premium) {
+      d.body.append(
+        h("div", { class: "banner fx fx-aurora" }),
+        h("h3", {}, "TelteMedia Premium · 120 UAH per month"),
+        h("ul", { class: "perks" }, ["Your own pack of up to 20 emoji", "Status emoji next to your nickname", "Animated GIF profile picture",
+          "Profile banner: a picture, a GIF or moving colours", "Up to 15 public and 20 private groups", "Your own TelteMedia colours"].map((x) => h("li", {}, x))),
+        button("Get Premium — payments coming soon", () => {}, "primary wide", { disabled: true }), usage);
+      return;
+    }
+
+    // status
+    let custom = style.status_custom || null;
+    const statusField = field("Emoji", { name: "e", maxlength: "16", value: style.status_emoji || "", placeholder: "Pick or type one" });
+    const statusInput = statusField.querySelector("input");
+    const chosen = h("small", {}, custom ? "Chosen: :" + ((mine.emoji.find((e) => e.id === custom) || {}).name || "") + ":" : "");
+    statusInput.addEventListener("input", () => { custom = null; chosen.textContent = ""; });
+    const statusPicker = h("div", { class: "emoji-grid" },
+      EMOJIS.map((x) => h("button", { type: "button", onclick: () => { statusInput.value = x; custom = null; chosen.textContent = ""; } }, x)),
+      mine.emoji.map((e) => h("button", { type: "button", title: ":" + e.name + ":", "aria-label": "Status " + e.name,
+        onclick: () => { custom = e.id; statusInput.value = ""; chosen.textContent = "Chosen: :" + e.name + ":"; } },
+        h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name }))));
+
+    // picture and banner
+    const gif = fileInput("GIF up to 2 MB", "image/gif");
+    const bannerFile = fileInput("Picture or GIF (GIF up to 5 MB)", "image/png,image/jpeg,image/webp,image/gif");
+    const effects = swatches("Moving colours", "fx", FX, style.banner_style, "fx fx-");
+
+    // emoji pack
+    const emojiFile = fileInput("Picture (or GIF up to 256 KB)", "image/png,image/jpeg,image/webp,image/gif");
+
+    // theme
+    const theme = { ...DEFAULT_THEME, ...(style.theme || {}) };
+    const colors = THEME_KEYS.map(([key, label]) => h("label", { class: "color" }, h("input", { type: "color", name: key, value: theme[key],
+      oninput: () => applyTheme(readTheme()) }), h("span", {}, label)));
+    const readTheme = () => Object.fromEntries(colors.map((c) => { const i = c.querySelector("input"); return [i.name, i.value]; }));
+    d.el.addEventListener("close", () => applyTheme(mine.premium && mine.style && mine.style.theme));
+
+    d.body.append(
+      h("p", {}, mine.forever ? "Premium is always on for the owner." : "Premium is active until " + day(mine.until) + "."), usage,
+      part("Status emoji", form([statusField, statusPicker, chosen], "Save status", async () => {
+        await rpc("set_status", { p_emoji: statusInput.value, p_custom: custom });
+        await saved("Status emoji");
+      })),
+      part("Animated picture", form([gif.el], "Upload GIF", async () => {
+        const path = await premiumUpload(gif.input.files[0], { type: "gif", gifLimit: 2 * 1024 * 1024 });
+        await rpc("set_anim_avatar", { p_path: path });
+        await dropFile(style.anim_avatar);
+        await saved("Animated picture");
+      }), style.anim_avatar ? button("Remove animated picture", async () => {
+        await rpc("set_anim_avatar", { p_path: null });
+        await dropFile(style.anim_avatar);
+        await saved("Animated picture");
+      }, "danger") : null),
+      part("Profile banner", banner(me.id),
+        form([bannerFile.el], "Upload banner", async () => {
+          const path = await premiumUpload(bannerFile.input.files[0], { maxWidth: 900, maxHeight: 360, gifLimit: 5 * 1024 * 1024 });
+          await rpc("set_banner", { p_path: path, p_style: null });
+          await dropFile(style.banner_path);
+          await saved("Profile banner");
+        }),
+        form([effects], "Use these colours", async (v) => {
+          await rpc("set_banner", { p_path: null, p_style: v.fx });
+          await dropFile(style.banner_path);
+          await saved("Profile banner");
+        }),
+        style.banner_path || style.banner_style ? button("Remove banner", async () => {
+          await rpc("set_banner", { p_path: null, p_style: null });
+          await dropFile(style.banner_path);
+          await saved("Profile banner");
+        }, "danger") : null),
+      part("My emoji pack · " + mine.emoji.length + " of 20",
+        h("p", {}, "Type :name: in a message, or press the ☺ button next to the message box."),
+        mine.emoji.map((e) => h("div", { class: "member" }, h("img", { class: "custom-emoji big", src: fileUrl("premium", e.path), alt: "" }),
+          h("span", { class: "grow" }, ":" + e.name + ":"), button("Delete", async () => {
+            await rpc("delete_emoji", { p_id: e.id });
+            await dropFile(e.path);
+            await reload("My emoji pack · " + (mine.emoji.length - 1) + " of 20");
+          }, "danger"))),
+        mine.emoji.length < 20 ? form([field("Emoji name (a-z, 0-9, _)", { name: "n", required: true, pattern: "[A-Za-z0-9_]{2,20}" }), emojiFile.el], "Add emoji", async (v) => {
+          const path = await premiumUpload(emojiFile.input.files[0], { maxWidth: 128, maxHeight: 128, gifLimit: 256 * 1024 });
+          try { await rpc("add_emoji", { p_name: v.n, p_path: path }); } catch (e) { await dropFile(path); throw e; }
+          await reload("My emoji pack · " + (mine.emoji.length + 1) + " of 20");
+        }) : null),
+      part("App colours",
+        h("div", { class: "row" }, Object.entries(THEMES).map(([name, values]) => button(name, () => {
+          for (const c of colors) { const i = c.querySelector("input"); i.value = values[i.name]; }
+          applyTheme(values);
+        }))),
+        form(colors, "Save colours", async () => {
+          await rpc("set_theme", { p_theme: readTheme() });
+          await saved("App colours");
+        }),
+        button("Standard colours", async () => {
+          await rpc("set_theme", { p_theme: null });
+          await saved("App colours");
+        })));
+  }
+
+  function emojiPicker() {
+    const d = modal("My emoji", h("div", { class: "emoji-grid" }, mine.emoji.map((e) => h("button", {
+      type: "button", title: ":" + e.name + ":", "aria-label": "Insert " + e.name,
+      onclick: () => { d.close(); els.input.setRangeText(":" + e.name + ":", els.input.selectionStart, els.input.selectionEnd, "end"); els.input.focus(); },
+    }, h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name })))));
+  }
+
   async function walletScreen() {
     me = await rpc("get_me");
     const w = await rpc("get_wallet");
@@ -964,7 +1185,7 @@
     d.body.append(...[
       h("div", { class: "balance" }, h("strong", {}, w.balance), h("small", {}, "clusters · 1 cluster = 1 UAH")),
       button("Buy clusters — Coming soon", () => {}, "wide", { disabled: true }),
-      button("Premium, 120 UAH — Coming soon", () => {}, "wide", { disabled: true }),
+      button("Premium, 120 UAH per month", async () => { d.close(); await premiumScreen(); }, "wide"),
       h("h3", {}, "Send clusters"),
       device.can_send ? form([field("To username", { name: "u", required: true, placeholder: "@username" }), amount], "Send", async (v) => {
         const n = Number(v.a);
@@ -991,8 +1212,8 @@
 
   async function adminPanel() {
     await refreshBadges();
-    const mine = badges.get(me.id) || {};
-    if (!mine.owner && !mine.admin) return toast("Admins only", "error");
+    const role = badges.get(me.id) || {};
+    if (!role.owner && !role.admin) return toast("Admins only", "error");
     const d = modal("Admin panel");
     const reload = async () => { d.close(); await adminPanel(); };
     const action = (title, fn, label, value) => form([field("Username", { name: "u", required: true, placeholder: "@username" })], label,
@@ -1002,12 +1223,31 @@
         await reload();
       });
     d.body.append(...[
-      mine.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
-      mine.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
+      role.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
+      role.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
+      role.owner ? section("Manage Premium",
+        form([
+          field("Username", { name: "u", required: true, placeholder: "@username" }),
+          field("Days to add", { name: "days", type: "number", required: true, min: "1", max: "3660", step: "1", value: "30" }),
+        ], "Give Premium", async (v) => {
+          await rpc("set_premium", { p_username: v.u, p_days: Number(v.days) });
+          toast("Premium given");
+          await reload();
+        }),
+        h("h3", {}, "Users with Premium"),
+        [...badges.values()].filter((b) => b.premium && !b.owner).map((b) => h("div", { class: "member" },
+          h("span", { class: "grow" }, "@" + b.username),
+          button("Take away", async () => {
+            if (!confirm("Take Premium away from @" + b.username + "?")) return;
+            await rpc("set_premium", { p_username: b.username, p_days: 0 });
+            toast("Premium removed");
+            await reload();
+          }, "danger"))),
+        [...badges.values()].some((b) => b.premium && !b.owner) ? null : h("small", {}, "Nobody yet.")) : null,
       section("Give verification (blue check)", action("Verified", "set_verified", "Verify", true)),
       section("Remove verification", action("Verification removed", "set_verified", "Remove check", false)),
       h("h3", {}, "Users with badges"),
-      ...[...badges.values()].map((b) => h("button", { type: "button", class: "who", onclick: () => personCard(b.id).catch(fail) },
+      ...[...badges.values()].filter((b) => b.owner || b.admin || b.verified).map((b) => h("button", { type: "button", class: "who", onclick: () => personCard(b.id).catch(fail) },
         h("span", { class: "name" }, named("@" + b.username, b.id)))),
     ].filter(Boolean));
   }
@@ -1015,10 +1255,10 @@
   function menu() {
     const d = modal("Menu");
     const item = (label, fn) => button(label, async () => { d.close(); await fn(); }, "wide");
-    const mine = badges.get(me.id) || {};
-    if ((mine.owner || mine.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
+    const role = badges.get(me.id) || {};
+    if ((role.owner || role.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
     d.body.append(
-      item("Profile", profileSettings), item("Clusters", walletScreen), item("Devices", devicesSettings), item("Security", securitySettings),
+      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("Devices", devicesSettings), item("Security", securitySettings),
       h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
       button("Sign out", window.TelteAuth.signOut, "danger wide"));
   }
@@ -1035,6 +1275,7 @@
       },
     });
     const send = h("button", { type: "submit", class: "btn primary send", "aria-label": "Send" }, "➤");
+    const emoji = h("button", { type: "button", class: "icon-btn", "aria-label": "My emoji", hidden: true, onclick: emojiPicker }, "☺");
     let sending = false;
     const composer = h("form", {
       class: "composer",
@@ -1049,7 +1290,7 @@
         view.reply = view.edit = null;
         renderContext();
         try {
-          await sendText(id, topicId, text, { reply: reply && reply.id, edit: edit && edit.id });
+          await sendText(id, topicId, withTokens(text), { reply: reply && reply.id, edit: edit && edit.id });
           await refreshChats();
           if (edit) await syncMessages([edit.id]);
           else await refreshMessages(true);
@@ -1062,10 +1303,10 @@
           fail(err);
         } finally { sending = false; }
       },
-    }, input, send);
+    }, emoji, input, send);
 
     const search = h("input", { type: "search", class: "search", placeholder: "Search chats, groups, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
-    els = { input, send, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
+    els = { input, send, emoji, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
       topics: h("div", { class: "topics", hidden: true }), pinned: h("div", { class: "pinned", hidden: true }), messages: h("div", { class: "messages" }),
       context: h("div", { class: "context", hidden: true }) };
     els.chat = h("section", { class: "chat none" },
@@ -1133,6 +1374,7 @@
       try {
         await deviceChanged();
         await refreshBadges();
+        await refreshStyle();
         await refreshChats();
         if (current) {
           await refreshMessages(); await refreshMembers(); await refreshPins();
@@ -1148,6 +1390,7 @@
     document.addEventListener("visibilitychange", () => { beat(); poll(); });
     beat();
     await refreshBadges().catch(console.warn);
+    await refreshStyle().catch(console.warn);
     await refreshChats().catch(fail);
     addEventListener("hashchange", () => { if (takeInvite()) checkInvite().catch(fail); });
     await checkInvite().catch(fail);
