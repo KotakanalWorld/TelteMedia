@@ -141,3 +141,7 @@ details[open] summary { margin-bottom: 12px; }
 .mark-owner { fill: #ffcc1f; }
 .mark-admin { fill: #ff3b4e; }
 .mark-verified { fill: none; stroke: #3ea0ff; stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Search */
+.search-box { padding: 8px 10px 2px; }
+.section { color: var(--muted); font-size: 12px; font-weight: 700; padding: 10px 10px 4px; text-transform: uppercase; }

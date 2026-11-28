@@ -133,6 +133,11 @@
   // ---------- data ----------
   let chatsJob = null;
   function refreshChats() {
+    if (!device.can_view) {
+      chats = [];
+      if (current) closeChat(); else renderList();
+      return Promise.resolve();
+    }
     chatsJob = chatsJob || rpc("get_chats").then((list) => {
       chats = list;
       renderList();
@@ -191,15 +196,69 @@
   }
 
   // ---------- rendering ----------
+  // ---------- search ----------
+  let query = "", found = null, searchTimer = null, searchNo = 0;
+  function onSearch() {
+    query = els.search.value.trim().toLowerCase().replace(/^@/, "");
+    found = null;
+    renderList();
+    clearTimeout(searchTimer);
+    const no = ++searchNo;
+    if (query.length < 2 || !device.can_view) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const result = await rpc("search_all", { p_query: query });
+        if (no !== searchNo) return;
+        found = result;
+        renderList();
+      } catch (e) { fail(e); }
+    }, 350);
+  }
+  function clearSearch() {
+    els.search.value = "";
+    onSearch();
+  }
+  const result = (face, title, sub, onclick) => h("button", { type: "button", class: "chat-item", onclick },
+    h("div", { class: "face" }, avatar(face)), h("div", { class: "grow" }, h("strong", { class: "name" }, title), h("small", {}, sub)));
+
+  function searchNodes() {
+    const mine = chats.filter((c) => [chatTitle(c), c.handle, c.peer && c.peer.username].some((t) => t && t.toLowerCase().includes(query)));
+    const nodes = [];
+    if (mine.length) nodes.push(h("div", { class: "section" }, "Your chats"), ...mine.map(chatItem));
+    if (found) {
+      const people = found.users.filter((u) => !chats.some((c) => c.peer && c.peer.id === u.id));
+      const channels = found.channels.filter((n) => !chats.some((c) => c.id === n.id));
+      if (people.length) nodes.push(h("div", { class: "section" }, "People"), ...people.map((u) =>
+        result(u, named(u.nickname, u.id), "@" + u.username, () => personCard(u.id).catch(fail))));
+      if (channels.length) nodes.push(h("div", { class: "section" }, "Channels"), ...channels.map((n) =>
+        result({ name: n.name }, n.name, "@" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
+          try {
+            if (!device.can_send) throw new Error("This device is read-only");
+            const id = await rpc("join_channel", { p_handle: n.handle });
+            clearSearch();
+            await refreshChats();
+            await openChat(id);
+          } catch (e) { fail(e); }
+        })));
+    }
+    if (!nodes.length) nodes.push(h("p", { class: "empty" }, query.length < 2 ? "Type at least 2 characters" : found ? "Nothing found" : "Searching…"));
+    return nodes;
+  }
+
   function renderList() {
-    els.list.replaceChildren(...(chats.length ? chats.map((c) => h("button", {
+    if (!device.can_view) return els.list.replaceChildren(h("p", { class: "empty" }, "This device is not allowed to view chats."));
+    if (query) return els.list.replaceChildren(...searchNodes());
+    els.list.replaceChildren(...(chats.length ? chats.map(chatItem) : [h("p", { class: "empty" }, "No chats yet. Press + to start one.")]));
+  }
+
+  function chatItem(c) {
+    return h("button", {
       type: "button", class: "chat-item" + (current && current.id === c.id ? " active" : ""), onclick: () => openChat(c.id),
     },
       h("div", { class: "face" }, avatar(chatFace(c)), c.peer && c.peer.online ? h("i", { class: "dot" }) : null),
       h("div", { class: "grow" }, h("strong", { class: "name" }, chatLabel(c)),
         h("small", {}, c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? "Group" : "Channel · @" + c.handle)),
-      c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null,
-    )) : [h("p", { class: "empty" }, "No chats yet. Press + to start one.")]));
+      c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null);
   }
 
   function subtitle(chat) {
@@ -382,7 +441,7 @@
     me = await rpc("get_me");
     let avatarPath = me.avatar_path;
     const picker = h("input", {
-      type: "file", accept: "image/png,image/jpeg,image/webp", disabled: !device.can_send,
+      type: "file", accept: "image/png,image/jpeg,image/webp",
       onchange: async () => {
         try {
           const file = picker.files[0];
@@ -402,11 +461,15 @@
         } catch (e) { fail(e); }
       },
     });
+    const control = (await rpc("get_me_devices")).control;
+    const mayNick = control ? device.can_nick : device.can_send;
+    const mayAvatar = control ? device.can_avatar : device.can_send;
+    picker.disabled = !mayAvatar;
     const d = modal("Profile",
       h("div", { class: "profile-head" }, avatar(me, "big"), h("h3", { class: "name" }, named(me.nickname, me.id)), h("small", {}, "@" + me.username + " · ID " + me.public_id)),
       form([
         h("label", { class: "field" }, h("span", {}, "Profile picture"), picker),
-        field("Nickname", { name: "nickname", required: true, maxlength: "40", value: me.nickname }),
+        field("Nickname", { name: "nickname", required: true, maxlength: "40", value: me.nickname, readonly: !mayNick }),
         field("About", { name: "bio", rows: 3, maxlength: "300", value: me.bio }),
         field("Links (one per line, up to 5)", { name: "links", rows: 3, value: me.links.join("\n") }),
       ], "Save", async (v) => {
@@ -421,37 +484,74 @@
       }));
   }
 
+  const RIGHTS = [["send", "Send messages"], ["view", "View chats"], ["nick", "Change nickname"], ["avatar", "Change picture"]];
+  const rightChecks = (values) => RIGHTS.map(([key, label]) => check(label, key, values[key]));
+  const rightArgs = (v) => ({ p_send: v.send, p_view: v.view, p_nick: v.nick, p_avatar: v.avatar });
+
   async function devicesSettings() {
+    await deviceChanged();
     me = await rpc("get_me");
-    const list = await rpc("my_devices");
+    const [list, setup] = await Promise.all([rpc("my_devices"), rpc("get_me_devices")]);
     const d = modal("Devices");
     const reload = async () => { d.close(); await devicesSettings(); };
     if (device.can_manage) {
-      d.body.append(form([check("New devices may send messages after approval", "send", me.new_device_can_send)], "Save default", async (v) => {
-        await rpc("update_profile", {
-          p_nickname: me.nickname, p_bio: me.bio, p_links: me.links, p_show_phone: false,
-          p_new_device_can_send: v.send, p_avatar_path: me.avatar_path,
-        });
-        toast("Saved");
-      }));
+      const toggle = check("Devices control", "control", setup.control);
+      const box = toggle.querySelector("input");
+      box.addEventListener("change", async () => {
+        try {
+          const question = box.checked ? "Turn on Devices control? This device becomes the owner device." : "Turn off Devices control?";
+          if (!confirm(question)) { box.checked = !box.checked; return; }
+          box.disabled = true;
+          await rpc("set_device_control", { p_on: box.checked });
+          await reload();
+        } catch (e) { fail(e); await reload(); }
+      });
+      d.body.append(toggle);
+      if (setup.control) {
+        d.body.append(h("section", { class: "device" }, h("strong", {}, "Rights of new devices"),
+          form(rightChecks(setup), "Save for new devices", async (v) => {
+            await rpc("set_new_device_defaults", rightArgs(v));
+            toast("Saved");
+            await reload();
+          })));
+      } else {
+        d.body.append(form([check("New devices may send messages after approval", "send", me.new_device_can_send)], "Save default", async (v) => {
+          await rpc("set_new_device_defaults", { p_send: v.send, p_view: true, p_nick: setup.nick, p_avatar: setup.avatar });
+          toast("Saved");
+        }));
+      }
+    } else if (setup.control) {
+      d.body.append(h("p", {}, "Devices control is on. Only the owner device can change devices."));
     }
     for (const x of list) {
+      const state = !x.approved ? "waiting for approval" : x.can_send ? "can send" : x.can_view ? "read-only" : "no access to chats";
+      const role = setup.control ? (x.is_owner ? "Owner device" : "Device") + " · " : "";
       const card = h("section", { class: "device" }, h("strong", {}, x.name + (x.current ? " (this device)" : "")),
-        h("small", {}, "Added " + day(x.created_at) + " · " + (!x.approved ? "waiting for approval" : x.can_send ? "can send" : "read-only")
-          + (x.can_manage ? " · manages devices" : "")));
+        h("small", {}, role + "Added " + day(x.created_at) + " · " + state + (!setup.control && x.can_manage ? " · manages devices" : "")));
       if (device.can_manage && !x.current) {
         if (!x.approved) {
           card.append(h("p", { class: "code" }, "Approve only if this code matches the new screen: ", h("strong", {}, await C.fingerprint(x.public_key))),
             form([
-              check("Can send messages", "send", me.new_device_can_send),
-              check("Can manage devices", "manage", false),
+              setup.control ? h("small", {}, "It gets the rights set for new devices. You can change them after approval.")
+                : check("Can send messages", "send", me.new_device_can_send),
+              setup.control ? null : check("Can manage devices", "manage", false),
               field("Your recovery password", { name: "password", type: "password", required: true, autocomplete: "off" }),
             ], "Approve", async (v) => {
               const opened = await C.openBackup(await rpc("get_backup"), v.password, me.id, me.public_key);
               const transfer = await C.wrapForDevice(opened.pkcs8, x.public_key, me.id);
-              await rpc("approve_device", { p_device: x.id, p_transfer: transfer, p_can_send: v.send, p_can_manage: v.manage });
+              await rpc("approve_device", { p_device: x.id, p_transfer: transfer,
+                p_can_send: setup.control ? setup.send : v.send, p_can_manage: setup.control ? false : v.manage });
               await reload();
             }));
+        } else if (setup.control) {
+          card.append(form(rightChecks({ send: x.can_send, view: x.can_view, nick: x.can_nick, avatar: x.can_avatar }), "Update", async (v) => {
+            await rpc("set_device_rights", { p_device: x.id, ...rightArgs(v) });
+            await reload();
+          }), button("Make owner", async () => {
+            if (!confirm("Make " + x.name + " the owner device? This device will lose control.")) return;
+            await rpc("transfer_device_owner", { p_device: x.id });
+            await reload();
+          }));
         } else {
           card.append(form([check("Can send messages", "send", x.can_send), check("Can manage devices", "manage", x.can_manage)], "Update", async (v) => {
             await rpc("set_device_permissions", { p_device: x.id, p_can_send: v.send, p_can_manage: v.manage });
@@ -612,7 +712,8 @@
       },
     }, input, send);
 
-    els = { input, send, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
+    const search = h("input", { type: "search", class: "search", placeholder: "Search chats, channels, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
+    els = { input, send, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
       topics: h("div", { class: "topics", hidden: true }), messages: h("div", { class: "messages" }) };
     els.chat = h("section", { class: "chat none" },
       h("div", { class: "placeholder" }, h("img", { src: "icon-192.png", alt: "", width: 72, height: 72 }), h("p", {}, "Select a chat to start messaging")),
@@ -623,6 +724,7 @@
           h("button", { type: "button", class: "icon-btn", "aria-label": "Menu", onclick: menu }, "☰"),
           h("img", { src: "icon-64.png", alt: "", width: 30, height: 30 }), h("strong", { class: "grow" }, "TelteMedia"),
           h("button", { type: "button", class: "icon-btn", "aria-label": "New chat", onclick: newChat }, "+")),
+        h("div", { class: "search-box" }, search),
         els.list),
       els.chat);
     show(els.app);
@@ -634,13 +736,14 @@
   }
 
   async function deviceChanged() {
-    const list = await sb.from("devices").select("id,approved,can_send,can_manage").eq("id", device.id);
+    const list = await sb.from("devices").select("id,approved,can_send,can_view,can_nick,can_avatar,can_manage,is_owner").eq("id", device.id);
     if (list.error) return;
     const mine = list.data[0];
     if (!mine || !mine.approved) return window.TelteAuth.signOut();
-    if (mine.can_send !== device.can_send || mine.can_manage !== device.can_manage) {
+    if (["can_send", "can_view", "can_nick", "can_avatar", "can_manage", "is_owner"].some((k) => mine[k] !== device[k])) {
       Object.assign(device, mine);
       toast("Permissions of this device changed");
+      await refreshChats();
       renderComposerState();
       renderHeader();
     }
