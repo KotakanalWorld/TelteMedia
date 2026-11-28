@@ -135,5 +135,13 @@
     return el;
   }
 
-  window.UI = { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, captcha, modal, avatar, fileUrl, decor };
+  // The same value is in the database (terms_version in update-5.sql). Change both together.
+  const TERMS_VERSION = "2026-11-28";
+  const legalLink = (href, label) => h("a", { href, target: "_blank", rel: "noopener" }, label);
+  const agreement = () => h("label", { class: "check agree" },
+    h("input", { type: "checkbox", name: "agree", required: true }),
+    h("span", {}, "I agree to the ", legalLink("terms.html", "Terms of Service"), " and ", legalLink("privacy.html", "Privacy Policy")));
+
+  window.UI = { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, captcha, modal, avatar, fileUrl, decor,
+    TERMS_VERSION, legalLink, agreement };
 })();

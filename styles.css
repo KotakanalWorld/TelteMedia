@@ -226,3 +226,16 @@ select { font: inherit; color: inherit; width: 100%; background: var(--bg); bord
 details > * + * { margin-top: 10px; }
 details[open] > summary + * { margin-top: 0; }
 .composer [hidden] { display: none; }
+
+/* payments, terms, photo status */
+.custom-emoji.status-photo { object-fit: cover; border-radius: 50%; }
+.agree { text-align: left; align-items: flex-start; }
+.foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; font-size: 13px; }
+body.legal { height: auto; min-height: 100%; overflow: auto; }
+.doc { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; line-height: 1.6; overflow-wrap: anywhere; }
+.doc h1 { font-size: 26px; }
+.doc h2 { font-size: 18px; margin-top: 28px; }
+.doc header { display: flex; align-items: center; gap: 10px; }
+.doc .price { font-size: 32px; font-weight: 700; }
+.doc .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px 20px; margin: 14px 0; }
+.doc .foot { justify-content: flex-start; margin: 14px 0; }

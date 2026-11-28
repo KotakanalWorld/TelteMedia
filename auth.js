@@ -1,7 +1,7 @@
 // Sign in, sign up, two-factor, profile completion, device approval and encryption key setup.
 (function () {
   "use strict";
-  const { cfg, sb, h, show, toast, fail, rpc, field, form, button, captcha } = window.UI;
+  const { cfg, sb, h, show, toast, fail, rpc, field, form, button, captcha, TERMS_VERSION, legalLink, agreement } = window.UI;
   const C = window.TelteCrypto;
   let timer = null;
 
@@ -28,7 +28,8 @@
     show(h("main", { class: "auth" }, h("div", { class: "card" },
       h("img", { class: "logo", src: "icon-192.png", alt: "", width: 84, height: 84 }),
       h("h1", {}, title), content,
-      h("a", { class: "support", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"))));
+      h("nav", { class: "foot" }, legalLink("pricing.html", "Pricing"), legalLink("terms.html", "Terms"), legalLink("privacy.html", "Privacy"),
+        h("a", { class: "support", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support")))));
   }
   const link = (label, fn) => h("button", { type: "button", class: "link", onclick: fn }, label);
   const signOut = async () => { await sb.auth.signOut({ scope: "local" }); location.reload(); };
@@ -81,15 +82,17 @@
         field("Nickname", { name: "nickname", required: true, maxlength: "40", autocomplete: "nickname" }),
         field("Email", { name: "email", type: "email", required: true, autocomplete: "email" }),
         field("Password (at least 10 characters)", { name: "password", type: "password", required: true, minlength: "10", autocomplete: "new-password" }),
+        agreement(),
         bot.el,
       ], "Sign up", async (v) => {
+        if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
         const captchaToken = bot.token();
         try {
           const { data, error } = await sb.auth.signUp({
             email: v.email.trim(), password: v.password,
             options: {
               captchaToken, emailRedirectTo: location.origin + location.pathname,
-              data: { username: v.username, nickname: v.nickname },
+              data: { username: v.username, nickname: v.nickname, terms: TERMS_VERSION },
             },
           });
           if (error) throw new Error(error.message);
@@ -144,13 +147,17 @@
     const isGoogle = !(user.identities || []).some((i) => i.provider === "email");
     const bot = captcha();
     let passwordSaved = false;
+    const agree = agreement();
+    if (meta.terms === TERMS_VERSION) agree.querySelector("input").checked = true; // ticked when signing up
     screen("Finish your profile",
       form([
         field("Username", { name: "username", required: true, value: meta.username || "", autocomplete: "username" }),
         field("Nickname", { name: "nickname", required: true, maxlength: "40", value: meta.nickname || meta.full_name || "" }),
         isGoogle ? field("Password (at least 10 characters)", { name: "password", type: "password", required: true, minlength: "10", autocomplete: "new-password" }) : null,
+        agree,
         bot.el,
       ], "Continue", async (v) => {
+        if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
         const captchaToken = bot.token();
         try {
           if (isGoogle && !passwordSaved) {
@@ -158,7 +165,7 @@
             if (error && error.code !== "same_password") throw new Error(error.message);
             passwordSaved = true;
           }
-          await callFunction("complete-profile", { username: v.username, nickname: v.nickname, captchaToken });
+          await callFunction("complete-profile", { username: v.username, nickname: v.nickname, captchaToken, terms: TERMS_VERSION });
           await start();
         } finally { bot.reset(); }
       }),
@@ -308,7 +315,7 @@
     }
   }
 
-  window.TelteAuth = { start, signOut, save };
+  window.TelteAuth = { start, signOut, save, callFunction };
 
   if (/REPLACE_ME|YOUR-PROJECT/.test(cfg.supabaseUrl + cfg.supabaseKey + cfg.turnstileSiteKey)) {
     screen("Setup needed", h("p", {}, "Fill in config.js with your Supabase URL, publishable key and Turnstile site key."));

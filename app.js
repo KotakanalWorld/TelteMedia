@@ -1,8 +1,16 @@
 // The messenger itself.
 (function () {
   "use strict";
-  const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar, fileUrl, decor } = window.UI;
+  const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar, fileUrl, decor, TERMS_VERSION, legalLink, agreement } = window.UI;
   const C = window.TelteCrypto;
+
+  // Shown price of Premium. The amount that is really charged is set in the Creem product, keep them equal.
+  const PRICE = "$2.66";
+
+  // After paying, Creem sends the buyer back to the site with ?paid=1. This only shows a message:
+  // Premium itself is switched on by the server when Creem confirms the money.
+  let justPaid = new URLSearchParams(location.search).has("paid");
+  if (justPaid) history.replaceState(null, "", location.pathname + location.hash);
 
   // An invite link looks like https://site/#join=CODE. Remember it until the person is signed in.
   function takeInvite() {
@@ -48,7 +56,7 @@
   // The Premium status emoji stands to the left of the nickname.
   function statusIcon(userId) {
     const b = badges.get(userId);
-    if (b && b.status_path) return h("img", { class: "custom-emoji", src: fileUrl("premium", b.status_path), alt: "status" });
+    if (b && b.status_path) return h("img", { class: "custom-emoji" + (b.status_photo ? " status-photo" : ""), src: fileUrl("premium", b.status_path), alt: "status" });
     return b && b.status ? h("span", { class: "status-emoji" }, b.status) : null;
   }
   const named = (name, userId) => [statusIcon(userId), h("span", { class: "name-text" }, name), ...marks(userId)].filter(Boolean);
@@ -1071,13 +1079,24 @@
     const saved = async (name) => { toast("Saved"); await reload(name); };
     const part = (title, ...content) => { const el = section(title, ...content); el.open = title === openSection; return el; };
     const usage = h("p", {}, "My groups: public " + mine.groups.public + " of " + mine.groups.max_public + ", private " + mine.groups.private + " of " + mine.groups.max_private);
+    // One payment, 30 days. Paying again adds 30 days to what is left.
+    const buy = (label) => device.can_send ? form([agreement()], label, async (v) => {
+      if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
+      await rpc("accept_terms", { p_version: TERMS_VERSION });
+      const payment = await rpc("start_payment");
+      const { url } = await window.TelteAuth.callFunction("checkout", { payment });
+      if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
+      location.assign(url);
+    }) : h("p", {}, "This device is read-only: buy Premium from another device.");
+    const terms = h("small", {}, "One payment for 30 days, no automatic charges. Taxes may be shown at checkout. Paid securely through Creem. ",
+      legalLink("pricing.html", "Pricing and refunds"));
     if (!mine.premium) {
       d.body.append(
         h("div", { class: "banner fx fx-aurora" }),
-        h("h3", {}, "TelteMedia Premium · 120 UAH per month"),
-        h("ul", { class: "perks" }, ["Your own pack of up to 20 emoji", "Status emoji next to your nickname", "Animated GIF profile picture",
+        h("h3", {}, "TelteMedia Premium · " + PRICE + " per month"),
+        h("ul", { class: "perks" }, ["Your own pack of up to 20 emoji", "An emoji or a photo as status next to your nickname", "Animated GIF profile picture",
           "Profile banner: a picture, a GIF or moving colours", "Up to 15 public and 20 private groups", "Your own TelteMedia colours"].map((x) => h("li", {}, x))),
-        button("Get Premium — payments coming soon", () => {}, "primary wide", { disabled: true }), usage);
+        buy("Get Premium · " + PRICE), terms, usage);
       return;
     }
 
@@ -1092,6 +1111,8 @@
       mine.emoji.map((e) => h("button", { type: "button", title: ":" + e.name + ":", "aria-label": "Status " + e.name,
         onclick: () => { custom = e.id; statusInput.value = ""; chosen.textContent = "Chosen: :" + e.name + ":"; } },
         h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name }))));
+
+    const photo = fileInput("Photo (or GIF up to 256 KB)", "image/png,image/jpeg,image/webp,image/gif");
 
     // picture and banner
     const gif = fileInput("GIF up to 2 MB", "image/gif");
@@ -1109,11 +1130,27 @@
     d.el.addEventListener("close", () => applyTheme(mine.premium && mine.style && mine.style.theme));
 
     d.body.append(
-      h("p", {}, mine.forever ? "Premium is always on for the owner." : "Premium is active until " + day(mine.until) + "."), usage,
-      part("Status emoji", form([statusField, statusPicker, chosen], "Save status", async () => {
-        await rpc("set_status", { p_emoji: statusInput.value, p_custom: custom });
-        await saved("Status emoji");
-      })),
+      h("p", {}, mine.forever ? "Premium is always on for the owner." + (mine.until ? " Paid time: until " + day(mine.until) + "." : "")
+        : "Premium is active until " + day(mine.until) + "."), usage,
+      part(mine.forever ? "Test the payment" : "Add 30 days · " + PRICE, buy("Pay " + PRICE), terms),
+      part("Status",
+        style.status_path ? h("img", { class: "custom-emoji big status-photo", src: fileUrl("premium", style.status_path), alt: "My status photo" }) : null,
+        form([photo.el], "Use photo as status", async () => {
+          const path = await premiumUpload(photo.input.files[0], { maxWidth: 128, maxHeight: 128, gifLimit: 256 * 1024 });
+          try { await rpc("set_status_photo", { p_path: path }); } catch (e) { await dropFile(path); throw e; }
+          await dropFile(style.status_path);
+          await saved("Status");
+        }),
+        form([statusField, statusPicker, chosen], "Save emoji status", async () => {
+          await rpc("set_status", { p_emoji: statusInput.value, p_custom: custom });
+          await dropFile(style.status_path);
+          await saved("Status");
+        }),
+        style.status_path || style.status_emoji || style.status_custom ? button("Remove status", async () => {
+          await rpc("set_status", { p_emoji: "", p_custom: null });
+          await dropFile(style.status_path);
+          await saved("Status");
+        }, "danger") : null),
       part("Animated picture", form([gif.el], "Upload GIF", async () => {
         const path = await premiumUpload(gif.input.files[0], { type: "gif", gifLimit: 2 * 1024 * 1024 });
         await rpc("set_anim_avatar", { p_path: path });
@@ -1185,7 +1222,7 @@
     d.body.append(...[
       h("div", { class: "balance" }, h("strong", {}, w.balance), h("small", {}, "clusters · 1 cluster = 1 UAH")),
       button("Buy clusters — Coming soon", () => {}, "wide", { disabled: true }),
-      button("Premium, 120 UAH per month", async () => { d.close(); await premiumScreen(); }, "wide"),
+      button("Premium, " + PRICE + " per month", async () => { d.close(); await premiumScreen(); }, "wide"),
       h("h3", {}, "Send clusters"),
       device.can_send ? form([field("To username", { name: "u", required: true, placeholder: "@username" }), amount], "Send", async (v) => {
         const n = Number(v.a);
@@ -1394,6 +1431,23 @@
     await refreshChats().catch(fail);
     addEventListener("hashchange", () => { if (takeInvite()) checkInvite().catch(fail); });
     await checkInvite().catch(fail);
+    if (justPaid) afterPayment();
+  }
+
+  // The confirmation from Creem may arrive a little later than the buyer.
+  function afterPayment() {
+    justPaid = false;
+    toast("Thank you! Premium turns on as soon as the payment is confirmed.");
+    const before = mine.until;
+    if (before && new Date(before) > new Date()) toast("Premium is active until " + day(before));
+    const wait = (tries) => setTimeout(async () => {
+      try {
+        await refreshStyle();
+        if (mine.until && mine.until !== before) { toast("Premium is active until " + day(mine.until)); await refreshBadges(); return; }
+      } catch (e) { console.warn(e); }
+      if (tries > 1) wait(tries - 1);
+    }, 4000);
+    wait(10);
   }
 
   window.TelteApp = { start, running: () => running };
