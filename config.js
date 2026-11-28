@@ -6,6 +6,6 @@ window.TELTE_CONFIG = {
   supabaseKey: "sb_publishable_f6lsxldlYdUnnbNsm8wqJA_Q0Rp68Q9",
   turnstileSiteKey: "0x4AAAAAAGVWfWlg5tRZziXS",
   // The last part of each Edge Function URL.
-  functions: { "login": "smooth-function", "complete-profile": "super-worker" },
+  functions: { "login": "smooth-function", "complete-profile": "super-worker", "checkout": "hyper-handler" },
   supportUrl: "https://teltemedia.forumotion.com",
 };
