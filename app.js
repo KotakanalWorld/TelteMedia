@@ -4,6 +4,16 @@
   const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar } = window.UI;
   const C = window.TelteCrypto;
 
+  // An invite link looks like https://site/#join=CODE. Remember it until the person is signed in.
+  function takeInvite() {
+    const m = /^#join=([a-f0-9]{32})$/.exec(location.hash);
+    if (!m) return false;
+    try { localStorage.setItem("telte-join", m[1]); } catch (e) { /* storage blocked */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  }
+  takeInvite();
+
   let me, device, local, els;
   let running = false;
   let chats = [];
@@ -49,7 +59,9 @@
 
   const chatById = (id) => chats.find((c) => c.id === id);
   const chatTitle = (c) => c.type === "dm" ? (c.peer ? c.peer.nickname : "Deleted user") : c.name;
-  const chatFace = (c) => c.type === "dm" ? (c.peer || { nickname: "?" }) : { name: c.name };
+  const chatFace = (c) => c.type === "dm" ? (c.peer || { nickname: "?" }) : { name: c.name, avatar_path: c.avatar_path };
+  // What I may do in a group or channel: the owner everything, an admin only what the owner allowed.
+  const may = (chat, right) => device.can_send && (chat.role === "owner" || (chat.role === "admin" && !!(chat.rights && chat.rights[right])));
   const time = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   const day = (iso) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 
@@ -91,19 +103,22 @@
     await rpc("rotate_chat_key", { p_chat: chatId, p_epoch: epoch, p_wrapper_public: me.public_key, p_keys: keys });
   }
 
-  async function sendText(chatId, topicId, text) {
+  // Sends a new message, or replaces the text of an existing one when extra.edit is set.
+  async function sendText(chatId, topicId, text, extra) {
+    const { reply, edit } = extra || {};
+    const deliver = (body, iv, epoch) => edit
+      ? rpc("edit_message", { p_message: edit, p_body: body, p_iv: iv, p_epoch: epoch })
+      : rpc("send_message", { p_chat: chatId, p_topic: topicId, p_body: body, p_iv: iv, p_epoch: epoch, p_reply: reply || null });
     for (let attempt = 0; ; attempt++) {
       try {
         let chat = chatById(chatId);
-        if (chat.type === "channel") {
-          return await rpc("send_message", { p_chat: chatId, p_topic: null, p_body: text, p_iv: null, p_epoch: null });
-        }
+        if (chat.type === "channel") return await deliver(text, null, null);
         if (chat.needs_rekey) { await rotate(chatId); await refreshChats(); chat = chatById(chatId); }
         let key = (keyCache.get(chatId) || new Map()).get(chat.key_epoch);
         if (!key) key = (await loadKeys(chatId)).get(chat.key_epoch);
         if (!key) throw new Error("Encryption key is not available yet");
         const sealed = await C.encryptMessage(key, text, { chatId, topicId, senderId: me.id, epoch: chat.key_epoch });
-        return await rpc("send_message", { p_chat: chatId, p_topic: topicId, p_body: sealed.body, p_iv: sealed.iv, p_epoch: chat.key_epoch });
+        return await deliver(sealed.body, sealed.iv, chat.key_epoch);
       } catch (e) {
         if (attempt >= 2 || !e.message.includes("STALE_KEY")) {
           if (e.message.includes("STALE_KEY")) throw new Error("Chat keys changed. Try sending again.");
@@ -116,10 +131,11 @@
   }
 
   async function readable(chat, rows) {
-    if (chat.type === "channel") return rows.map((m) => ({ ...m, text: m.body }));
     let keys = keyCache.get(chat.id) || new Map();
-    if (rows.some((m) => !keys.has(m.epoch))) keys = await loadKeys(chat.id);
-    return Promise.all(rows.map(async (m) => {
+    const parts = rows.flatMap((m) => m.reply ? [m, m.reply] : [m]);
+    if (chat.type !== "channel" && parts.some((m) => !keys.has(m.epoch))) keys = await loadKeys(chat.id);
+    const open = async (m) => {
+      if (chat.type === "channel") return { ...m, text: m.body };
       const key = keys.get(m.epoch);
       if (!key || !m.iv) return { ...m, locked: "Encrypted before you had access" };
       try {
@@ -127,7 +143,8 @@
       } catch (e) {
         return { ...m, locked: "This message could not be verified" };
       }
-    }));
+    };
+    return Promise.all(rows.map(async (m) => ({ ...(await open(m)), reply: m.reply ? await open(m.reply) : null })));
   }
 
   // ---------- data ----------
@@ -157,6 +174,10 @@
       const rows = await rpc("get_messages", { p_chat: view.id, p_topic: view.topicId });
       const list = await readable(chat, rows);
       if (current !== view) return;
+      // Anything inside the newest page that the server no longer returns was deleted.
+      const from = rows.length === 50 ? rows[0].id : 0;
+      const gone = view.messages.filter((m) => m.id >= from && !list.some((x) => x.id === m.id)).map((m) => m.id);
+      dropMessages(view, gone);
       const byId = new Map(view.messages.map((m) => [m.id, m]));
       for (const m of list) byId.set(m.id, m);
       if (!view.loaded) view.more = rows.length === 50;
@@ -182,6 +203,31 @@
     const fromBottom = els.messages.scrollHeight - els.messages.scrollTop;
     renderMessages();
     els.messages.scrollTop = els.messages.scrollHeight - fromBottom;
+  }
+
+  function dropMessages(view, ids) {
+    if (!ids.length) return;
+    view.messages = view.messages.filter((m) => !ids.includes(m.id));
+    for (const m of view.messages) if (ids.includes(m.reply_to)) m.reply = null;
+    if (view.reply && ids.includes(view.reply.id)) view.reply = null;
+    if (view.edit && ids.includes(view.edit.id)) stopEditing(view);
+    renderContext();
+  }
+
+  // Brings edits, reactions and deletions to messages that are already on screen.
+  async function syncMessages(ids) {
+    const view = current;
+    const chat = view && chatById(view.id);
+    if (!chat) return;
+    const wanted = ids.filter((id) => view.messages.some((m) => m.id === id)).slice(-200);
+    if (!wanted.length) return;
+    const list = await readable(chat, await rpc("get_updates", { p_chat: view.id, p_ids: wanted }));
+    if (current !== view) return;
+    const fresh = new Map(list.map((m) => [m.id, m]));
+    dropMessages(view, wanted.filter((id) => !fresh.has(id)));
+    view.messages = view.messages.map((m) => fresh.get(m.id) || m);
+    for (const m of view.messages) if (fresh.has(m.reply_to)) m.reply = fresh.get(m.reply_to);
+    renderMessages();
   }
 
   async function refreshMembers() {
@@ -230,11 +276,11 @@
       const channels = found.channels.filter((n) => !chats.some((c) => c.id === n.id));
       if (people.length) nodes.push(h("div", { class: "section" }, "People"), ...people.map((u) =>
         result(u, named(u.nickname, u.id), "@" + u.username, () => personCard(u.id).catch(fail))));
-      if (channels.length) nodes.push(h("div", { class: "section" }, "Channels"), ...channels.map((n) =>
-        result({ name: n.name }, n.name, "@" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
+      if (channels.length) nodes.push(h("div", { class: "section" }, "Groups and channels"), ...channels.map((n) =>
+        result(n, n.name, (n.type === "group" ? "Group" : "Channel") + " · @" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
           try {
             if (!device.can_send) throw new Error("This device is read-only");
-            const id = await rpc("join_channel", { p_handle: n.handle });
+            const id = await rpc("join_public", { p_handle: n.handle });
             clearSearch();
             await refreshChats();
             await openChat(id);
@@ -257,7 +303,7 @@
     },
       h("div", { class: "face" }, avatar(chatFace(c)), c.peer && c.peer.online ? h("i", { class: "dot" }) : null),
       h("div", { class: "grow" }, h("strong", { class: "name" }, chatLabel(c)),
-        h("small", {}, c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? "Group" : "Channel · @" + c.handle)),
+        h("small", {}, c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? (c.handle ? "Group · @" + c.handle : "Private group") : "Channel · @" + c.handle)),
       c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null);
   }
 
@@ -274,14 +320,65 @@
       h("button", { type: "button", class: "icon-btn back", "aria-label": "Back", onclick: closeChat }, "‹"),
       h("button", { type: "button", class: "who", onclick: () => chatInfo().catch(fail) }, avatar(chatFace(chat), "small"),
         h("div", {}, h("strong", { class: "name" }, chatLabel(chat)), h("small", {}, subtitle(chat)))));
+    els.chat.className = "chat" + (chat.type === "dm" ? "" : " accent-" + chat.color + " wall-" + chat.wallpaper);
     els.topics.hidden = chat.type !== "group";
     if (chat.type === "group") {
       els.topics.replaceChildren(
         ...chat.topics.map((t) => h("button", {
           type: "button", class: "topic" + (t.id === current.topicId ? " active" : ""), onclick: () => openChat(chat.id, t.id),
-        }, "# " + t.name)),
-        chat.role !== "member" && device.can_send ? h("button", { type: "button", class: "topic add", onclick: newTopic }, "+ Topic") : "");
+        }, (t.emoji || "#") + " " + t.name)),
+        ...(may(chat, "topics") ? [
+          h("button", { type: "button", class: "topic add", onclick: () => editTopic() }, "+ Topic"),
+          h("button", { type: "button", class: "topic add", onclick: () => editTopic(chat.topics.find((t) => t.id === current.topicId)) }, "Edit topic"),
+        ] : []));
     }
+    renderPins();
+  }
+
+  // ---------- pinned messages ----------
+  async function refreshPins() {
+    const view = current;
+    const chat = view && chatById(view.id);
+    if (!chat || chat.type !== "group") return;
+    const list = await readable(chat, await rpc("get_pins", { p_chat: view.id, p_topic: view.topicId }));
+    if (current !== view) return;
+    view.pins = list;
+    renderPins();
+    renderMessages();
+  }
+
+  const preview = (m) => m.locked || m.text.replace(/\s+/g, " ").slice(0, 120);
+  function renderPins() {
+    const pins = (current && current.pins) || [];
+    els.pinned.hidden = !pins.length;
+    if (!pins.length) return els.pinned.replaceChildren();
+    els.pinned.replaceChildren(h("button", { type: "button", class: "pinned-open", onclick: showPins },
+      h("strong", {}, "📌 Pinned" + (pins.length > 1 ? " (" + pins.length + ")" : "")), h("span", {}, preview(pins[0]))));
+  }
+
+  async function setPin(id, on) {
+    await rpc("pin_message", { p_message: id, p_on: on });
+    await refreshPins();
+  }
+
+  function jumpTo(id) {
+    const el = els.messages.querySelector('[data-id="' + Number(id) + '"]');
+    if (!el) return toast("Press “Load older messages” to find it", "error");
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1500);
+  }
+
+  function showPins() {
+    const view = current;
+    const chat = chatById(view.id);
+    const d = modal("Pinned messages", view.pins.map((m) => h("section", { class: "device" },
+      h("strong", { class: "name" }, named(m.sender_name || "Deleted user", m.sender_id)),
+      h("div", { class: m.locked ? "text locked" : "text" }, m.locked || m.text),
+      h("small", {}, day(m.created_at) + " · " + time(m.created_at)),
+      h("div", { class: "row" },
+        button("Show in chat", () => { d.close(); if (current === view) jumpTo(m.id); }),
+        may(chat, "pin") ? button("Unpin", async () => { await setPin(m.id, false); d.close(); if (current === view && view.pins.length) showPins(); }, "danger") : null))));
   }
 
   function status(chat, m) {
@@ -292,12 +389,87 @@
     return h("span", { class: "status" }, label);
   }
 
+  const canWrite = (chat) => device.can_send && !(chat.type === "channel" && chat.role === "member")
+    && !(chat.type === "group" && chat.role === "member" && chat.post_admins);
+
+  async function react(id, emoji) {
+    await rpc("react", { p_message: id, p_emoji: emoji });
+    await syncMessages([id]);
+  }
+
+  const QUICK = ["👍", "❤️", "😂", "🔥", "😮", "😢", "👎", "🎉"];
+
+  function messageMenu(m) {
+    const view = current;
+    const chat = chatById(view.id);
+    const mine = m.sender_id === me.id;
+    const pinned = view.pins.some((x) => x.id === m.id);
+    const d = modal("Message");
+    const item = (label, fn, cls) => button(label, async () => { d.close(); if (current === view) await fn(); }, "wide " + (cls || ""));
+    const custom = h("input", { type: "text", maxlength: "16", placeholder: "Any emoji", "aria-label": "Any emoji" });
+    d.body.append(...[
+      h("div", { class: "text preview" }, preview(m)),
+      device.can_send ? h("div", { class: "emoji-grid" }, QUICK.map((x) => h("button", {
+        type: "button", onclick: () => { d.close(); react(m.id, x).catch(fail); },
+      }, x))) : null,
+      device.can_send ? h("div", { class: "inline" }, custom, button("React", async () => { await react(m.id, custom.value); d.close(); })) : null,
+      canWrite(chat) ? item("Reply", () => startReply(m)) : null,
+      mine && !m.locked && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
+      chat.type === "group" && may(chat, "pin") ? item(pinned ? "Unpin" : "Pin", () => setPin(m.id, !pinned)) : null,
+      !m.locked ? item("Copy text", async () => { await navigator.clipboard.writeText(m.text); toast("Copied"); }) : null,
+      device.can_send && (mine || (chat.type !== "dm" && may(chat, "delete"))) ? item("Delete", async () => {
+        if (!confirm("Delete this message for everyone?")) return;
+        await rpc("delete_message", { p_message: m.id });
+        await syncMessages([m.id]);
+        await Promise.all([refreshPins(), refreshChats()]);
+      }, "danger") : null,
+    ].filter(Boolean));
+  }
+
+  function startReply(m) {
+    if (current.edit) stopEditing(current);
+    current.reply = m;
+    renderContext();
+    els.input.focus();
+  }
+
+  function startEditing(m) {
+    const view = current;
+    view.draft = view.edit ? view.draft : els.input.value;
+    view.reply = null;
+    view.edit = m;
+    els.input.value = m.text;
+    renderContext();
+    els.input.focus();
+  }
+
+  function stopEditing(view) {
+    view.edit = null;
+    if (current === view) els.input.value = view.draft || "";
+  }
+
+  // The strip above the input that says what you are replying to or editing.
+  function renderContext() {
+    const m = current && (current.edit || current.reply);
+    els.context.hidden = !m;
+    if (!m) return els.context.replaceChildren();
+    els.context.replaceChildren(
+      h("div", { class: "grow" }, h("strong", {}, current.edit ? "Editing message" : "Reply to " + (m.sender_id === me.id ? "yourself" : m.sender_name || "message")),
+        h("span", {}, preview(m))),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Cancel", onclick: () => {
+        if (current.edit) stopEditing(current);
+        current.reply = null;
+        renderContext();
+      } }, "✕"));
+  }
+
   function renderMessages(forceBottom) {
     const chat = current && chatById(current.id);
     if (!chat) return;
     const box = els.messages;
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     const nodes = [];
+    const pinned = new Set(current.pins.map((m) => m.id));
     if (current.more) nodes.push(button("Load older messages", loadOlder, "older"));
     let lastDay = "";
     for (const m of current.messages) {
@@ -305,17 +477,28 @@
       if (d !== lastDay) nodes.push(h("div", { class: "day" }, d));
       lastDay = d;
       const mine = m.sender_id === me.id;
-      nodes.push(h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : "") },
+      nodes.push(h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : ""), "data-id": String(m.id) },
         chat.type === "group" && !mine ? h("button", {
           type: "button", class: "sender", disabled: !m.sender_id, onclick: () => personCard(m.sender_id).catch(fail),
-        }, named(m.sender_name || "Deleted user", m.sender_id)) : null,
+        }, named(m.sender_name || "Deleted user", m.sender_id), titleChip(m.sender_title, m.sender_color)) : null,
+        m.reply_to ? h("button", { type: "button", class: "quote", onclick: () => jumpTo(m.reply_to) },
+          m.reply ? [h("strong", {}, m.reply.sender_name || "Message"), h("span", {}, preview(m.reply))] : h("span", {}, "Deleted message")) : null,
         h("div", { class: m.locked ? "text locked" : "text" }, m.locked || m.text),
-        h("div", { class: "meta" }, time(m.created_at), status(chat, m))));
+        m.reactions.length ? h("div", { class: "reactions" }, m.reactions.map((r) => h("button", {
+          type: "button", class: "reaction" + (r.mine ? " on" : ""), disabled: !device.can_send, onclick: () => react(m.id, r.emoji).catch(fail),
+        }, r.emoji + " " + r.count))) : null,
+        h("div", { class: "meta" },
+          h("button", { type: "button", class: "more-btn", "aria-label": "Message actions", onclick: () => messageMenu(m) }, "⋯"),
+          pinned.has(m.id) ? h("span", { title: "Pinned" }, "📌") : null,
+          m.edited_at ? h("span", {}, "edited") : null,
+          time(m.created_at), status(chat, m))));
     }
     if (!current.messages.length) nodes.push(h("p", { class: "empty" }, current.loaded ? "No messages yet." : "Loading…"));
     box.replaceChildren(...nodes);
     if (forceBottom || atBottom) box.scrollTop = box.scrollHeight;
   }
+
+  const titleChip = (title, color) => title ? h("span", { class: "title-chip accent-" + color }, title) : null;
 
   function renderComposerState() {
     const chat = current && chatById(current.id);
@@ -323,23 +506,27 @@
     let blocked = "";
     if (!device.can_send) blocked = "This device is read-only";
     else if (chat.type === "channel" && chat.role === "member") blocked = "Only admins can post in this channel";
+    else if (!canWrite(chat)) blocked = "Only admins can write in this group";
     els.input.disabled = !!blocked;
     els.send.disabled = !!blocked;
-    els.input.placeholder = blocked || "Message";
+    const slow = chat.type === "group" && chat.role === "member" && chat.slow_seconds;
+    els.input.placeholder = blocked || (slow ? "Message · slow mode " + duration(chat.slow_seconds) : "Message");
     els.input.maxLength = 4000;
   }
+
+  const duration = (n) => n >= 3600 ? n / 3600 + " h" : n >= 60 ? n / 60 + " min" : n + " s";
 
   async function openChat(id, topicId) {
     const chat = chatById(id);
     if (!chat) return;
-    if (current) drafts.set(current.id + ":" + current.topicId, els.input.value);
+    if (current) drafts.set(current.id + ":" + current.topicId, current.edit ? current.draft || "" : els.input.value);
     const topic = chat.type === "group" ? (topicId || (chat.topics[0] && chat.topics[0].id) || null) : null;
-    current = { id, topicId: topic, messages: [], members: [], loaded: false, more: false };
+    current = { id, topicId: topic, messages: [], members: [], pins: [], loaded: false, more: false };
     els.app.classList.add("chat-open");
     els.chat.classList.remove("none");
     els.input.value = drafts.get(id + ":" + topic) || "";
-    renderList(); renderHeader(); renderComposerState(); renderMessages();
-    await Promise.all([refreshMessages(true), refreshMembers().catch(fail)]);
+    renderList(); renderHeader(); renderComposerState(); renderContext(); renderMessages();
+    await Promise.all([refreshMessages(true), refreshMembers().catch(fail), refreshPins().catch(fail)]);
   }
 
   function closeChat() {
@@ -364,25 +551,61 @@
     const first = section("Direct message", form([field("Username", { name: "u", required: true, placeholder: "@username" })], "Start chat",
       async (v) => openNew(await rpc("create_dm", { p_username: v.u }), d)));
     first.open = true;
+    const publicToggle = check("Public group (anyone can find and join it)", "public", false);
+    const publicName = field("Group username", { name: "h", pattern: "@?[A-Za-z][A-Za-z0-9_]{3,31}", placeholder: "@mygroup" });
+    publicName.hidden = true;
+    publicToggle.querySelector("input").addEventListener("change", (e) => {
+      publicName.hidden = !e.target.checked;
+      publicName.querySelector("input").required = e.target.checked;
+      if (!e.target.checked) publicName.querySelector("input").value = "";
+    });
     d.body.append(first,
-      section("New group", form([field("Group name", { name: "n", required: true, maxlength: "60" })], "Create group",
-        async (v) => openNew(await rpc("create_room", { p_type: "group", p_name: v.n }), d))),
+      section("New group", form([field("Group name", { name: "n", required: true, maxlength: "60" }), publicToggle, publicName], "Create group",
+        async (v) => openNew(await rpc("create_room", { p_type: "group", p_name: v.n, p_handle: v.public ? v.h : null }), d))),
       section("New channel", form([
         field("Channel name", { name: "n", required: true, maxlength: "60" }),
         field("Public handle", { name: "h", required: true, pattern: "@?[A-Za-z][A-Za-z0-9_]{3,31}", placeholder: "@mychannel" }),
       ], "Create channel", async (v) => openNew(await rpc("create_room", { p_type: "channel", p_name: v.n, p_handle: v.h }), d))),
-      section("Join a channel", form([field("Channel handle", { name: "h", required: true, placeholder: "@channel" })], "Join",
-        async (v) => openNew(await rpc("join_channel", { p_handle: v.h }), d))));
+      section("Join by username", form([field("Group or channel username", { name: "h", required: true, placeholder: "@username" })], "Join",
+        async (v) => openNew(await rpc("join_public", { p_handle: v.h }), d))));
   }
 
-  function newTopic() {
+  const EMOJIS = ["💬", "📢", "🔥", "😂", "❤️", "👍", "🎮", "🎵", "🎬", "📷", "📚", "💻", "⚽", "🍕", "✈️", "💰",
+    "🎨", "🐱", "⭐", "❓", "✅", "💡", "🛠️", "🤖", "👾", "💀", "🎉", "📌"];
+
+  // topic is undefined when a new one is being created.
+  function editTopic(topic) {
     const chatId = current.id;
-    const d = modal("New topic", form([field("Topic name", { name: "n", required: true, maxlength: "40" })], "Create", async (v) => {
-      const id = await rpc("create_topic", { p_chat: chatId, p_name: v.n });
+    const emoji = field("Emoji (optional)", { name: "e", maxlength: "16", value: (topic && topic.emoji) || "", placeholder: "Pick below or type one" });
+    const input = emoji.querySelector("input");
+    const picker = h("div", { class: "emoji-grid" },
+      h("button", { type: "button", "aria-label": "No emoji", onclick: () => { input.value = ""; } }, "#"),
+      EMOJIS.map((x) => h("button", { type: "button", onclick: () => { input.value = x; } }, x)));
+    const d = modal(topic ? "Edit topic" : "New topic", form([
+      field("Topic name", { name: "n", required: true, maxlength: "40", value: topic ? topic.name : "" }), emoji, picker,
+    ], topic ? "Save" : "Create", async (v) => {
+      let id = topic && topic.id;
+      if (topic) await rpc("update_topic", { p_topic: id, p_name: v.n, p_emoji: v.e });
+      else id = await rpc("create_topic", { p_chat: chatId, p_name: v.n, p_emoji: v.e });
       d.close();
       await refreshChats();
-      await openChat(chatId, id);
+      if (!topic) await openChat(chatId, id);
     }));
+  }
+
+  // ---------- invite links ----------
+  async function checkInvite() {
+    let code = null;
+    try { code = localStorage.getItem("telte-join"); localStorage.removeItem("telte-join"); } catch (e) { return; }
+    if (!code || !device.can_view) return;
+    const info = await rpc("invite_info", { p_code: code });
+    if (!info) return toast("This invite link no longer works", "error");
+    if (info.joined) { await refreshChats(); return openChat(info.id); }
+    const d = modal("Group invite",
+      h("div", { class: "profile-head" }, avatar(info, "big"), h("h3", {}, info.name), h("small", {}, info.members + " members")),
+      info.about ? h("p", { class: "info" }, info.about) : null,
+      device.can_send ? button("Join group", async () => openNew(await rpc("join_invite", { p_code: code }), d), "primary wide")
+        : h("p", {}, "This device is read-only."));
   }
 
   async function personCard(userId) {
@@ -397,19 +620,44 @@
       userId !== me.id && device.can_send ? button("Send message", async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null);
   }
 
+  const ADMIN_RIGHTS = [["info", "Change name, description and look"], ["handle", "Change username, public or private"],
+    ["add", "Add members and manage the invite link"], ["remove", "Remove members and set chat rules"], ["delete", "Delete messages of others"],
+    ["pin", "Pin messages"], ["topics", "Create and edit topics"]];
+  const GROUP_ONLY = ["add", "pin", "topics"];
+  const COLORS = ["blue", "red", "green", "purple", "orange", "pink", "teal", "gold"];
+  const WALLPAPERS = ["none", "night", "ocean", "sunset", "forest", "grape", "dots", "grid"];
+  const SLOW = [0, 10, 30, 60, 300, 900, 3600];
+  const section = (title, ...content) => h("details", {}, h("summary", {}, title), content);
+
+  // A row of round buttons that behaves like one form field.
+  function swatches(label, name, options, value, prefix) {
+    const input = h("input", { type: "hidden", name, value: value || options[0] });
+    const items = options.map((o) => h("button", {
+      type: "button", class: "swatch " + prefix + o, title: o, "aria-label": label + ": " + o, "aria-pressed": String(o === input.value),
+      onclick: (e) => {
+        input.value = o;
+        for (const b of items) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+      },
+    }));
+    return h("div", { class: "field" }, h("span", {}, label), h("div", { class: "swatches" }, items), input);
+  }
+
   async function chatInfo() {
     const chat = chatById(current.id);
     if (chat.type === "dm") return chat.peer && personCard(chat.peer.id);
     const members = await rpc("get_members", { p_chat: chat.id });
-    const staff = chat.role !== "member" && device.can_send;
-    const d = modal(chat.name);
+    const group = chat.type === "group";
+    const d = modal(group ? "Group info" : "Channel info");
+    d.el.classList.add("accent-" + chat.color);
     const reload = async () => { d.close(); await refreshChats(); if (current) { await refreshMembers(); await chatInfo(); } };
     const rows = members.map((m) => {
-      const removable = staff && m.id !== me.id && m.role !== "owner" && !(m.role === "admin" && chat.role !== "owner");
-      return h("div", { class: "member" },
+      const removable = may(chat, "remove") && m.id !== me.id && m.role !== "owner" && !(m.role === "admin" && chat.role !== "owner");
+      const owner = chat.role === "owner" && device.can_send;
+      return h("div", { class: "member-box" }, h("div", { class: "member" },
         h("button", { type: "button", class: "who", onclick: () => personCard(m.id).catch(fail) }, avatar(m, "small"),
-          h("div", {}, h("strong", { class: "name" }, named(m.nickname, m.id)), h("small", {}, "@" + m.username + (m.role !== "member" ? " · " + m.role : "")))),
-        chat.role === "owner" && m.id !== me.id && device.can_send ? button(m.role === "admin" ? "Remove admin" : "Make admin", async () => {
+          h("div", {}, h("strong", { class: "name" }, named(m.nickname, m.id), titleChip(m.title, m.title_color)),
+            h("small", {}, "@" + m.username + (m.role !== "member" ? " · " + m.role : "")))),
+        owner && m.id !== me.id ? button(m.role === "admin" ? "Remove admin" : "Make admin", async () => {
           await rpc("set_member_role", { p_chat: chat.id, p_user: m.id, p_role: m.role === "admin" ? "member" : "admin" });
           await reload();
         }) : null,
@@ -417,14 +665,41 @@
           if (!confirm("Remove @" + m.username + "?")) return;
           await rpc("remove_member", { p_chat: chat.id, p_user: m.id });
           await reload();
-        }, "danger") : null);
+        }, "danger") : null),
+        owner && group && m.role !== "member" ? section("Title of @" + m.username, form([
+          field("Title (up to 16 characters, empty = none)", { name: "t", maxlength: "16", value: m.title || "" }),
+          swatches("Title color", "c", COLORS, m.title_color, "accent-"),
+        ], "Save title", async (v) => {
+          await rpc("set_member_title", { p_chat: chat.id, p_user: m.id, p_title: v.t, p_color: v.c });
+          toast("Saved");
+          await reload();
+        })) : null,
+        owner && m.rights ? section("Admin rights of @" + m.username, form(
+          ADMIN_RIGHTS.filter(([k]) => group || !GROUP_ONLY.includes(k)).map(([k, label]) => check(label, k, m.rights[k])), "Save rights", async (v) => {
+            const args = { p_chat: chat.id, p_user: m.id };
+            for (const [k] of ADMIN_RIGHTS) args["p_" + k] = k in v ? v[k] : m.rights[k];
+            await rpc("set_admin_rights", args);
+            toast("Saved");
+            await reload();
+          })) : null);
     });
+    const type = group ? (chat.handle ? "Public group · @" + chat.handle : "Private group · joined by invitation") : "Channel · @" + chat.handle;
     d.body.append(...[
-      chat.type === "channel" ? h("p", {}, "Invite people with the handle @" + chat.handle + ". Channel posts are not end-to-end encrypted.") : null,
-      staff && chat.type === "group" ? form([field("Add member by username", { name: "u", required: true, placeholder: "@username" })], "Add", async (v) => {
+      h("div", { class: "cover wall-" + chat.wallpaper }, avatar(chatFace(chat), "big")),
+      h("div", { class: "profile-head" }, h("h3", {}, chat.name), h("small", {}, type),
+        chat.slow_seconds ? h("small", {}, "Slow mode: " + duration(chat.slow_seconds)) : null,
+        chat.post_admins ? h("small", {}, "Only admins can write") : null),
+      chat.about ? h("p", { class: "info" }, h("small", {}, "Description"), chat.about) : null,
+      !group ? h("small", {}, "Channel posts are not end-to-end encrypted.") : null,
+      may(chat, "info") ? chatLookSettings(chat, reload) : null,
+      may(chat, "handle") ? handleSettings(chat, reload) : null,
+      group && may(chat, "remove") ? rulesSettings(chat, reload) : null,
+      group && may(chat, "add") ? inviteSettings(chat) : null,
+      group && may(chat, "add") ? form([field("Add member by username", { name: "u", required: true, placeholder: "@username" })], "Add", async (v) => {
         await rpc("add_member", { p_chat: chat.id, p_username: v.u });
         await reload();
       }) : null,
+      group || chat.role !== "member" ? h("h3", {}, (group ? "Members" : "Subscribers") + " · " + members.length) : null,
       ...rows,
       device.can_send ? button("Leave " + chat.type, async () => {
         if (!confirm("Leave " + chat.name + "?")) return;
@@ -436,10 +711,72 @@
     ].filter(Boolean));
   }
 
-  // ---------- settings ----------
-  async function profileSettings() {
-    me = await rpc("get_me");
-    let avatarPath = me.avatar_path;
+  function chatLookSettings(chat, reload) {
+    let path = chat.avatar_path;
+    const picker = picturePicker("g-", (uploaded) => { path = uploaded; });
+    return section("Edit " + chat.type, form([
+      field("Name", { name: "n", required: true, maxlength: "60", value: chat.name }),
+      field("Description", { name: "about", rows: 3, maxlength: "300", value: chat.about }),
+      h("label", { class: "field" }, h("span", {}, "Picture"), picker),
+      chat.avatar_path ? check("Remove current picture", "remove", false) : null,
+      swatches("Color", "color", COLORS, chat.color, "accent-"),
+      swatches("Wallpaper", "wall", WALLPAPERS, chat.wallpaper, "wall-"),
+    ], "Save changes", async (v) => {
+      const next = v.remove ? null : path;
+      await rpc("set_chat_info", { p_chat: chat.id, p_name: v.n, p_avatar_path: next, p_about: v.about, p_color: v.color, p_wallpaper: v.wall });
+      const old = chat.avatar_path;
+      if (old && old !== next && old.startsWith(me.id + "/")) await sb.storage.from("avatars").remove([old]);
+      toast("Saved");
+      await reload();
+    }));
+  }
+
+  function handleSettings(chat, reload) {
+    const group = chat.type === "group";
+    return section(group ? "Group type and username" : "Channel username",
+      h("p", {}, !group ? "People find and join the channel by this username." : chat.handle
+        ? "Anyone can find and join this group. Clear the username to make it private."
+        : "Set a username to make this group public. New members cannot read messages sent before they joined."),
+      form([field(group ? "Group username (empty = private)" : "Username", { name: "h", required: !group, pattern: "@?[A-Za-z][A-Za-z0-9_]{3,31}", value: chat.handle || "", placeholder: "@name" })],
+        "Save username", async (v) => {
+          if (group && chat.handle && !v.h.trim() && !confirm("Make this group private?")) return;
+          await rpc("set_group_handle", { p_chat: chat.id, p_handle: v.h });
+          toast("Saved");
+          await reload();
+        }));
+  }
+
+  function rulesSettings(chat, reload) {
+    const slow = h("select", { name: "slow" }, SLOW.map((n) => h("option", { value: String(n) }, n ? "One message every " + duration(n) : "Off")));
+    slow.value = String(chat.slow_seconds);
+    return section("Chat rules", form([
+      check("Only admins can write", "admins", chat.post_admins),
+      h("label", { class: "field" }, h("span", {}, "Slow mode for members"), slow),
+    ], "Save rules", async (v) => {
+      await rpc("set_group_rules", { p_chat: chat.id, p_post_admins: v.admins, p_slow: Number(v.slow) });
+      toast("Saved");
+      await reload();
+    }));
+  }
+
+  function inviteSettings(chat) {
+    const area = h("div", { class: "form" });
+    const run = async (action) => {
+      const code = await rpc("group_invite", { p_chat: chat.id, p_action: action });
+      if (!code) return area.replaceChildren(button("Create invite link", () => run("get"), "primary"));
+      const link = h("input", { type: "text", class: "invite", readonly: true, "aria-label": "Invite link", value: location.origin + "/#join=" + code });
+      area.replaceChildren(link,
+        h("div", { class: "row" },
+          button("Copy link", async () => { await navigator.clipboard.writeText(link.value); toast("Copied"); }, "primary"),
+          button("New link", async () => { if (confirm("The old link will stop working. Continue?")) await run("reset"); }),
+          button("Turn off", () => run("off"), "danger")));
+    };
+    area.append(button("Show invite link", () => run("get"), "primary"));
+    return section("Invite link", h("p", {}, "Anyone with the link can join, even if the group is private."), area);
+  }
+
+  // A file input that shrinks the picture, uploads it to my folder and reports the new path.
+  function picturePicker(prefix, done) {
     const picker = h("input", {
       type: "file", accept: "image/png,image/jpeg,image/webp",
       onchange: async () => {
@@ -453,14 +790,22 @@
           const canvas = h("canvas", { width: 256, height: 256 });
           canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 256, 256);
           const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
-          const path = me.id + "/" + Date.now() + ".jpg";
+          const path = me.id + "/" + prefix + Date.now() + ".jpg";
           const { error } = await sb.storage.from("avatars").upload(path, blob, { contentType: "image/jpeg" });
           if (error) throw new Error(error.message);
-          avatarPath = path;
+          done(path);
           toast("Picture uploaded. Press Save.");
         } catch (e) { fail(e); }
       },
     });
+    return picker;
+  }
+
+  // ---------- settings ----------
+  async function profileSettings() {
+    me = await rpc("get_me");
+    let avatarPath = me.avatar_path;
+    const picker = picturePicker("", (path) => { avatarPath = path; });
     const control = (await rpc("get_me_devices")).control;
     const mayNick = control ? device.can_nick : device.can_send;
     const mayAvatar = control ? device.can_avatar : device.can_send;
@@ -656,7 +1001,6 @@
         toast(title);
         await reload();
       });
-    const section = (title, ...content) => h("details", {}, h("summary", {}, title), content);
     d.body.append(...[
       mine.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
       mine.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
@@ -698,26 +1042,35 @@
         e.preventDefault();
         const text = input.value.trim();
         if (!text || sending || !current || input.disabled) return;
-        const { id, topicId } = current;
+        const view = current;
+        const { id, topicId, reply, edit } = view;
         sending = true;
-        input.value = "";
+        input.value = edit ? view.draft || "" : "";
+        view.reply = view.edit = null;
+        renderContext();
         try {
-          await sendText(id, topicId, text);
+          await sendText(id, topicId, text, { reply: reply && reply.id, edit: edit && edit.id });
           await refreshChats();
-          await refreshMessages(true);
+          if (edit) await syncMessages([edit.id]);
+          else await refreshMessages(true);
         } catch (err) {
-          if (current && current.id === id && !input.value) input.value = text;
+          if (current === view) {
+            if (edit) { view.draft = input.value; input.value = text; view.edit = edit; }
+            else { if (!input.value) input.value = text; view.reply = reply; }
+            renderContext();
+          }
           fail(err);
         } finally { sending = false; }
       },
     }, input, send);
 
-    const search = h("input", { type: "search", class: "search", placeholder: "Search chats, channels, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
+    const search = h("input", { type: "search", class: "search", placeholder: "Search chats, groups, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
     els = { input, send, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
-      topics: h("div", { class: "topics", hidden: true }), messages: h("div", { class: "messages" }) };
+      topics: h("div", { class: "topics", hidden: true }), pinned: h("div", { class: "pinned", hidden: true }), messages: h("div", { class: "messages" }),
+      context: h("div", { class: "context", hidden: true }) };
     els.chat = h("section", { class: "chat none" },
       h("div", { class: "placeholder" }, h("img", { src: "icon-192.png", alt: "", width: 72, height: 72 }), h("p", {}, "Select a chat to start messaging")),
-      els.header, els.topics, els.messages, composer);
+      els.header, els.topics, els.pinned, els.messages, els.context, composer);
     els.app = h("div", { class: "app" },
       h("aside", { class: "sidebar" },
         h("header", { class: "bar" },
@@ -746,6 +1099,7 @@
       await refreshChats();
       renderComposerState();
       renderHeader();
+      renderMessages();
     }
   }
 
@@ -756,10 +1110,16 @@
     build();
     const soonChats = debounce(() => refreshChats().catch(fail), 300);
     const soonMessages = debounce(() => refreshMessages(), 150);
+    const soonPins = debounce(() => refreshPins().catch(console.warn), 200);
     sb.channel("telte")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, (p) => {
         soonChats();
         if (current && p.new.chat_id === current.id) soonMessages();
+      })
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "messages" }, (p) => {
+        if (!current || p.new.chat_id !== current.id) return;
+        syncMessages([p.new.id]).catch(console.warn);
+        soonPins();
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "chat_members", filter: "user_id=eq." + me.id }, soonChats)
       .on("postgres_changes", { event: "*", schema: "public", table: "devices", filter: "user_id=eq." + me.id }, async (p) => {
@@ -774,7 +1134,10 @@
         await deviceChanged();
         await refreshBadges();
         await refreshChats();
-        if (current) { await refreshMessages(); await refreshMembers(); }
+        if (current) {
+          await refreshMessages(); await refreshMembers(); await refreshPins();
+          if (current) await syncMessages(current.messages.map((m) => m.id));
+        }
       } catch (e) {
         if (/not approved|Two-factor/.test(e.message)) return window.TelteAuth.signOut();
         console.warn(e);
@@ -786,6 +1149,8 @@
     beat();
     await refreshBadges().catch(console.warn);
     await refreshChats().catch(fail);
+    addEventListener("hashchange", () => { if (takeInvite()) checkInvite().catch(fail); });
+    await checkInvite().catch(fail);
   }
 
   window.TelteApp = { start, running: () => running };

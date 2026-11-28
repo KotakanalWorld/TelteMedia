@@ -145,3 +145,62 @@ details[open] summary { margin-bottom: 12px; }
 /* Search */
 .search-box { padding: 8px 10px 2px; }
 .section { color: var(--muted); font-size: 12px; font-weight: 700; padding: 10px 10px 4px; text-transform: uppercase; }
+
+/* Pinned messages */
+.pinned { flex: none; border-bottom: 1px solid var(--line); background: var(--panel); }
+.pinned-open { display: flex; flex-direction: column; width: 100%; text-align: left; padding: 6px 14px; border-left: 3px solid var(--blue); min-width: 0; }
+.pinned-open strong { font-size: 12.5px; color: #8fb0ff; }
+.pinned-open span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; font-size: 13.5px; }
+.more-btn { margin-right: auto; padding: 0 10px 0 0; font-size: 16px; line-height: 1; color: #a3b1d6; }
+.bubble.flash { outline: 2px solid #ffcc1f; }
+
+/* Topic emoji and group settings */
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; }
+.emoji-grid button { height: 40px; border-radius: 10px; font-size: 20px; }
+.emoji-grid button:hover { background: var(--raised); }
+.member-box { display: flex; flex-direction: column; gap: 8px; }
+
+/* Replies, reactions, editing */
+.quote { display: flex; flex-direction: column; text-align: left; border-left: 3px solid var(--accent, var(--blue)); padding: 2px 8px; margin: 2px 0 4px; background: rgba(255,255,255,.06); border-radius: 6px; width: 100%; min-width: 0; font-size: 13px; }
+.quote span, .quote strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.reaction { padding: 1px 8px; border-radius: 20px; background: rgba(255,255,255,.08); border: 1px solid transparent; font-size: 13.5px; }
+.reaction.on { border-color: var(--accent, var(--blue)); background: rgba(255,255,255,.16); }
+.context { display: flex; align-items: center; gap: 8px; flex: none; padding: 6px max(12px, calc((100% - 820px) / 2)); border-top: 1px solid var(--line); background: var(--panel); }
+.context > div { display: flex; flex-direction: column; border-left: 3px solid var(--accent, var(--blue)); padding-left: 10px; }
+.context strong { font-size: 12.5px; }
+.context span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; color: var(--muted); }
+.preview { max-height: 80px; overflow: hidden; color: var(--muted); }
+.inline { display: flex; gap: 8px; }
+.inline input { flex: 1; min-width: 0; }
+select { font: inherit; color: inherit; width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+
+/* Group and channel looks */
+.accent-blue { --accent: #1f5bff; --accent-deep: #0a2a99; }
+.accent-red { --accent: #e0364a; --accent-deep: #7a1826; }
+.accent-green { --accent: #1f9d55; --accent-deep: #0f5130; }
+.accent-purple { --accent: #8b4be0; --accent-deep: #482280; }
+.accent-orange { --accent: #e2711d; --accent-deep: #7a3a0c; }
+.accent-pink { --accent: #d6408f; --accent-deep: #751d4c; }
+.accent-teal { --accent: #148f93; --accent-deep: #0b4c50; }
+.accent-gold { --accent: #b8860b; --accent-deep: #5f4608; }
+.chat .bubble.mine { background: var(--accent-deep, var(--blue-deep)); }
+.chat .topic.active, .chat .send, .modal[class*="accent-"] .btn.primary { background: var(--accent, var(--blue)); border-color: var(--accent, var(--blue)); }
+.chat .sender .name-text { color: var(--accent, #8fb0ff); filter: brightness(1.5); }
+.chat .pinned-open { border-left-color: var(--accent, var(--blue)); }
+.title-chip { flex: none; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 6px; background: var(--accent); color: #fff; line-height: 1.6; }
+.wall-night .messages, .wall-night.cover, .swatch.wall-night { background: linear-gradient(170deg, #121a3a, #05060c); }
+.wall-ocean .messages, .wall-ocean.cover, .swatch.wall-ocean { background: linear-gradient(170deg, #0b4a6e, #07131f); }
+.wall-sunset .messages, .wall-sunset.cover, .swatch.wall-sunset { background: linear-gradient(170deg, #6e2b45, #2a1530 55%, #0f0b17); }
+.wall-forest .messages, .wall-forest.cover, .swatch.wall-forest { background: linear-gradient(170deg, #14452f, #07120d); }
+.wall-grape .messages, .wall-grape.cover, .swatch.wall-grape { background: linear-gradient(170deg, #3d2166, #0e0a1a); }
+.wall-dots .messages, .wall-dots.cover, .swatch.wall-dots { background: radial-gradient(#2c3760 1.5px, transparent 1.6px) 0 0 / 18px 18px, var(--bg); }
+.wall-grid .messages, .wall-grid.cover, .swatch.wall-grid { background: linear-gradient(#1c2440 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, #1c2440 1px, transparent 1px) 0 0 / 24px 24px, var(--bg); }
+.cover { height: 130px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(160deg, var(--accent-deep, var(--blue-deep)), var(--bg)); }
+.cover .avatar { border: 3px solid var(--panel); }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatch { width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--line); }
+.swatch[class*="accent-"] { background: var(--accent); }
+.swatch.wall-none { background: var(--bg); }
+.swatch[aria-pressed="true"] { border-color: #fff; box-shadow: 0 0 0 2px #8fb0ff; }
+.invite { font-size: 13px; }
