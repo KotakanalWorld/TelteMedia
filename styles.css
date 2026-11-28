@@ -130,3 +130,14 @@ details[open] summary { margin-bottom: 12px; }
   .bubble { max-width: 86%; }
   .card { padding: 20px 16px; }
 }
+
+/* Badges */
+.name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat-item strong.name, .who strong.name { display: flex; }
+.name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.profile-head .name { justify-content: center; max-width: 100%; }
+.sender.name, button.sender { display: flex; align-items: center; gap: 4px; }
+.mark { width: 16px; height: 16px; flex: none; }
+.mark-owner { fill: #ffcc1f; }
+.mark-admin { fill: #ff3b4e; }
+.mark-verified { fill: none; stroke: #3ea0ff; stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round; }

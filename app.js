@@ -11,6 +11,42 @@
   const keyCache = new Map();  // chatId -> Map(epoch -> CryptoKey)
   const drafts = new Map();
 
+  // ---------- badges: owner = yellow hammer, admin = red shield, verified = blue check ----------
+  let badges = new Map();
+  const ICONS = {
+    owner: ["Owner", ["M12.9 2.3 21.7 11.1 18.2 14.6 15.6 12 6.1 21.5a2.1 2.1 0 0 1-3-3L12.6 9 9.4 5.8Z"]],
+    admin: ["Admin", ["M12 2 20.5 5.2V11c0 5.4-3.5 9.3-8.5 11-5-1.7-8.5-5.6-8.5-11V5.2Z"]],
+    verified: ["Verified", ["M4 12.5 9.5 18 20.5 6.5"]],
+  };
+  function icon(kind) {
+    const svg = (tag, attrs) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    };
+    const [title, paths] = ICONS[kind];
+    const el = svg("svg", { viewBox: "0 0 24 24", class: "mark mark-" + kind, role: "img", "aria-label": title });
+    const tip = svg("title", {});
+    tip.textContent = title;
+    el.append(tip, ...paths.map((d) => svg("path", { d })));
+    return el;
+  }
+  function marks(userId) {
+    const b = badges.get(userId);
+    return b ? ["owner", "admin", "verified"].filter((k) => b[k]).map(icon) : [];
+  }
+  const named = (name, userId) => [h("span", { class: "name-text" }, name), ...marks(userId)];
+  const chatLabel = (c) => c.type === "dm" && c.peer ? named(chatTitle(c), c.peer.id) : [h("span", { class: "name-text" }, chatTitle(c))];
+  async function refreshBadges() {
+    const next = new Map((await rpc("get_badges")).map((b) => [b.id, b]));
+    const changed = JSON.stringify([...next]) !== JSON.stringify([...badges]);
+    badges = next;
+    if (changed) {
+      renderList();
+      if (current) { renderHeader(); renderMessages(); }
+    }
+  }
+
   const chatById = (id) => chats.find((c) => c.id === id);
   const chatTitle = (c) => c.type === "dm" ? (c.peer ? c.peer.nickname : "Deleted user") : c.name;
   const chatFace = (c) => c.type === "dm" ? (c.peer || { nickname: "?" }) : { name: c.name };
@@ -160,7 +196,7 @@
       type: "button", class: "chat-item" + (current && current.id === c.id ? " active" : ""), onclick: () => openChat(c.id),
     },
       h("div", { class: "face" }, avatar(chatFace(c)), c.peer && c.peer.online ? h("i", { class: "dot" }) : null),
-      h("div", { class: "grow" }, h("strong", {}, chatTitle(c)),
+      h("div", { class: "grow" }, h("strong", { class: "name" }, chatLabel(c)),
         h("small", {}, c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? "Group" : "Channel · @" + c.handle)),
       c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null,
     )) : [h("p", { class: "empty" }, "No chats yet. Press + to start one.")]));
@@ -178,7 +214,7 @@
     els.header.replaceChildren(
       h("button", { type: "button", class: "icon-btn back", "aria-label": "Back", onclick: closeChat }, "‹"),
       h("button", { type: "button", class: "who", onclick: () => chatInfo().catch(fail) }, avatar(chatFace(chat), "small"),
-        h("div", {}, h("strong", {}, chatTitle(chat)), h("small", {}, subtitle(chat)))));
+        h("div", {}, h("strong", { class: "name" }, chatLabel(chat)), h("small", {}, subtitle(chat)))));
     els.topics.hidden = chat.type !== "group";
     if (chat.type === "group") {
       els.topics.replaceChildren(
@@ -213,7 +249,7 @@
       nodes.push(h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : "") },
         chat.type === "group" && !mine ? h("button", {
           type: "button", class: "sender", disabled: !m.sender_id, onclick: () => personCard(m.sender_id).catch(fail),
-        }, m.sender_name || "Deleted user") : null,
+        }, named(m.sender_name || "Deleted user", m.sender_id)) : null,
         h("div", { class: m.locked ? "text locked" : "text" }, m.locked || m.text),
         h("div", { class: "meta" }, time(m.created_at), status(chat, m))));
     }
@@ -294,8 +330,8 @@
     const p = await rpc("get_profile", { p_user: userId });
     const row = (label, value) => value ? h("p", { class: "info" }, h("small", {}, label), value) : null;
     const d = modal("Profile",
-      h("div", { class: "profile-head" }, avatar(p, "big"), h("h3", {}, p.nickname), h("small", {}, p.online ? "online" : "offline")),
-      row("Username", "@" + p.username), row("ID", String(p.public_id)), row("About", p.bio), row("Phone", p.phone),
+      h("div", { class: "profile-head" }, avatar(p, "big"), h("h3", { class: "name" }, named(p.nickname, userId)), h("small", {}, p.online ? "online" : "offline")),
+      row("Username", "@" + p.username), row("ID", String(p.public_id)), row("About", p.bio),
       p.links.length ? h("p", { class: "info" }, h("small", {}, "Links"), p.links.map((l) =>
         /^https?:\/\//i.test(l) ? h("a", { href: l, target: "_blank", rel: "noopener noreferrer nofollow" }, l) : null)) : null,
       p.public_key && userId !== me.id ? row("Safety code", await C.fingerprint(p.public_key)) : null,
@@ -313,7 +349,7 @@
       const removable = staff && m.id !== me.id && m.role !== "owner" && !(m.role === "admin" && chat.role !== "owner");
       return h("div", { class: "member" },
         h("button", { type: "button", class: "who", onclick: () => personCard(m.id).catch(fail) }, avatar(m, "small"),
-          h("div", {}, h("strong", {}, m.nickname), h("small", {}, "@" + m.username + (m.role !== "member" ? " · " + m.role : "")))),
+          h("div", {}, h("strong", { class: "name" }, named(m.nickname, m.id)), h("small", {}, "@" + m.username + (m.role !== "member" ? " · " + m.role : "")))),
         chat.role === "owner" && m.id !== me.id && device.can_send ? button(m.role === "admin" ? "Remove admin" : "Make admin", async () => {
           await rpc("set_member_role", { p_chat: chat.id, p_user: m.id, p_role: m.role === "admin" ? "member" : "admin" });
           await reload();
@@ -367,18 +403,17 @@
       },
     });
     const d = modal("Profile",
-      h("div", { class: "profile-head" }, avatar(me, "big"), h("small", {}, "@" + me.username + " · ID " + me.public_id)),
+      h("div", { class: "profile-head" }, avatar(me, "big"), h("h3", { class: "name" }, named(me.nickname, me.id)), h("small", {}, "@" + me.username + " · ID " + me.public_id)),
       form([
         h("label", { class: "field" }, h("span", {}, "Profile picture"), picker),
         field("Nickname", { name: "nickname", required: true, maxlength: "40", value: me.nickname }),
         field("About", { name: "bio", rows: 3, maxlength: "300", value: me.bio }),
         field("Links (one per line, up to 5)", { name: "links", rows: 3, value: me.links.join("\n") }),
-        check("Show my phone number " + me.phone, "show_phone", me.show_phone),
       ], "Save", async (v) => {
         const old = me.avatar_path;
         await rpc("update_profile", {
           p_nickname: v.nickname, p_bio: v.bio, p_links: v.links.split("\n").map((l) => l.trim()).filter(Boolean),
-          p_show_phone: v.show_phone, p_new_device_can_send: me.new_device_can_send, p_avatar_path: avatarPath,
+          p_show_phone: false, p_new_device_can_send: me.new_device_can_send, p_avatar_path: avatarPath,
         });
         if (old && old !== avatarPath) await sb.storage.from("avatars").remove([old]);
         d.close();
@@ -394,7 +429,7 @@
     if (device.can_manage) {
       d.body.append(form([check("New devices may send messages after approval", "send", me.new_device_can_send)], "Save default", async (v) => {
         await rpc("update_profile", {
-          p_nickname: me.nickname, p_bio: me.bio, p_links: me.links, p_show_phone: me.show_phone,
+          p_nickname: me.nickname, p_bio: me.bio, p_links: me.links, p_show_phone: false,
           p_new_device_can_send: v.send, p_avatar_path: me.avatar_path,
         });
         toast("Saved");
@@ -509,9 +544,35 @@
     ].filter(Boolean));
   }
 
+  async function adminPanel() {
+    await refreshBadges();
+    const mine = badges.get(me.id) || {};
+    if (!mine.owner && !mine.admin) return toast("Admins only", "error");
+    const d = modal("Admin panel");
+    const reload = async () => { d.close(); await adminPanel(); };
+    const action = (title, fn, label, value) => form([field("Username", { name: "u", required: true, placeholder: "@username" })], label,
+      async (v) => {
+        await rpc(fn, { p_username: v.u, p_value: value });
+        toast(title);
+        await reload();
+      });
+    const section = (title, ...content) => h("details", {}, h("summary", {}, title), content);
+    d.body.append(...[
+      mine.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
+      mine.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
+      section("Give verification (blue check)", action("Verified", "set_verified", "Verify", true)),
+      section("Remove verification", action("Verification removed", "set_verified", "Remove check", false)),
+      h("h3", {}, "Users with badges"),
+      ...[...badges.values()].map((b) => h("button", { type: "button", class: "who", onclick: () => personCard(b.id).catch(fail) },
+        h("span", { class: "name" }, named("@" + b.username, b.id)))),
+    ].filter(Boolean));
+  }
+
   function menu() {
     const d = modal("Menu");
     const item = (label, fn) => button(label, async () => { d.close(); await fn(); }, "wide");
+    const mine = badges.get(me.id) || {};
+    if ((mine.owner || mine.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
     d.body.append(
       item("Profile", profileSettings), item("Clusters", walletScreen), item("Devices", devicesSettings), item("Security", securitySettings),
       h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
@@ -608,6 +669,7 @@
       if (document.hidden) return;
       try {
         await deviceChanged();
+        await refreshBadges();
         await refreshChats();
         if (current) { await refreshMessages(); await refreshMembers(); }
       } catch (e) {
@@ -619,6 +681,7 @@
     setInterval(poll, 30000);
     document.addEventListener("visibilitychange", () => { beat(); poll(); });
     beat();
+    await refreshBadges().catch(console.warn);
     await refreshChats().catch(fail);
   }
 

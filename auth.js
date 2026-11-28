@@ -53,7 +53,7 @@
     const bot = captcha();
     screen("Sign in",
       form([
-        field("Email, username or phone", { name: "identifier", required: true, autocomplete: "username" }),
+        field("Email or username", { name: "identifier", required: true, autocomplete: "username" }),
         field("Password", { name: "password", type: "password", required: true, autocomplete: "current-password" }),
         bot.el,
       ], "Sign in", async (v) => {
@@ -63,8 +63,7 @@
           if (id.indexOf("@") > 0) {
             check(await sb.auth.signInWithPassword({ email: id, password: v.password, options: { captchaToken } }));
           } else {
-            const phone = /^[+\d\s()-]+$/.test(id) ? id.replace(/[\s()-]/g, "") : id;
-            const s = await callFunction("login", { identifier: phone, password: v.password, captchaToken });
+            const s = await callFunction("login", { identifier: id, password: v.password, captchaToken });
             check(await sb.auth.setSession({ access_token: s.access_token, refresh_token: s.refresh_token }));
           }
           await start();
@@ -78,7 +77,6 @@
     const bot = captcha();
     screen("Create account",
       form([
-        field("Phone number", { name: "phone", type: "tel", required: true, placeholder: "+ country code and number", autocomplete: "tel" }),
         field("Username", { name: "username", required: true, pattern: "@?[A-Za-z][A-Za-z0-9_]{3,23}", autocomplete: "username", title: "4-24 characters: a-z, 0-9, _" }),
         field("Nickname", { name: "nickname", required: true, maxlength: "40", autocomplete: "nickname" }),
         field("Email", { name: "email", type: "email", required: true, autocomplete: "email" }),
@@ -91,7 +89,7 @@
             email: v.email.trim(), password: v.password,
             options: {
               captchaToken, emailRedirectTo: location.origin + location.pathname,
-              data: { phone: v.phone, username: v.username, nickname: v.nickname },
+              data: { username: v.username, nickname: v.nickname },
             },
           });
           if (error) throw new Error(error.message);
@@ -150,7 +148,6 @@
       form([
         field("Username", { name: "username", required: true, value: meta.username || "", autocomplete: "username" }),
         field("Nickname", { name: "nickname", required: true, maxlength: "40", value: meta.nickname || meta.full_name || "" }),
-        field("Phone number", { name: "phone", type: "tel", required: true, placeholder: "+ country code and number", value: meta.phone || "" }),
         isGoogle ? field("Password (at least 10 characters)", { name: "password", type: "password", required: true, minlength: "10", autocomplete: "new-password" }) : null,
         bot.el,
       ], "Continue", async (v) => {
@@ -161,7 +158,7 @@
             if (error && error.code !== "same_password") throw new Error(error.message);
             passwordSaved = true;
           }
-          await callFunction("complete-profile", { username: v.username, nickname: v.nickname, phone: v.phone, captchaToken });
+          await callFunction("complete-profile", { username: v.username, nickname: v.nickname, captchaToken });
           await start();
         } finally { bot.reset(); }
       }),
