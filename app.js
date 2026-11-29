@@ -466,6 +466,12 @@
       mine && !m.locked && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
       chat.type === "group" && may(chat, "pin") ? item(pinned ? "Unpin" : "Pin", () => setPin(m.id, !pinned)) : null,
       !m.locked ? item("Copy text", async () => { await navigator.clipboard.writeText(plain(m.text)); toast("Copied"); }) : null,
+      !mine && !m.locked && m.sender_id ? item("Report", async () => {
+        // In channels the author stays hidden: the report names the channel.
+        if (chat.type === "channel") return window.TelteSupport.report(null, plain(m.text), "channel " + (chat.handle ? "@" + chat.handle : chat.name));
+        const sender = await rpc("get_profile", { p_user: m.sender_id });
+        await window.TelteSupport.report(sender.username, plain(m.text));
+      }) : null,
       device.can_send && (mine || (chat.type !== "dm" && may(chat, "delete"))) ? item("Delete", async () => {
         if (!confirm("Delete this message for everyone?")) return;
         await rpc("delete_message", { p_message: m.id });
@@ -674,8 +680,11 @@
       p.links.length ? h("p", { class: "info" }, h("small", {}, "Links"), p.links.map((l) =>
         /^https?:\/\//i.test(l) ? h("a", { href: l, target: "_blank", rel: "noopener noreferrer nofollow" }, l) : null)) : null,
       p.public_key && userId !== me.id ? row("Safety code", await C.fingerprint(p.public_key)) : null,
-      userId !== me.id && device.can_send ? button("Send message", async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null);
+      userId !== me.id && device.can_send ? button("Send message", async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null,
+      userId !== me.id && device.can_send ? button("Report", () => window.TelteSupport.report(p.username), "wide") : null,
+      userId !== me.id && isStaff() ? button("Manage user", () => window.TelteSupport.userCard(p.username), "wide") : null);
   }
+  const isStaff = () => { const role = badges.get(me.id) || {}; return !!(role.owner || role.admin) && device.can_manage; };
 
   const ADMIN_RIGHTS = [["info", "Change name, description and look"], ["handle", "Change username, public or private"],
     ["add", "Add members and manage the invite link"], ["remove", "Remove members and set chat rules"], ["delete", "Delete messages of others"],
@@ -1010,6 +1019,15 @@
           toast("Password changed. Other sessions are signed out.");
         }),
       h("p", { class: "info" }, h("small", {}, "Your safety code"), await C.fingerprint(me.public_key)));
+    if (!me.is_owner && device.can_manage && device.can_send) {
+      d.body.append(section("Delete my account",
+        h("p", {}, "You lose access and disappear from search. Messages you sent stay in chats. Support can restore the account if you ask."),
+        form([field("Type your username to confirm", { name: "u", required: true, placeholder: "@" + me.username })], "Delete my account", async (v) => {
+          if (!confirm("Delete your account?")) return;
+          await rpc("delete_my_account", { p_username: v.u });
+          location.reload();
+        })));
+    }
   }
 
   // ---------- Premium ----------
@@ -1260,6 +1278,8 @@
         await reload();
       });
     d.body.append(...[
+      window.TelteSupport.staffTools(!!role.owner),
+      h("h3", {}, "Roles and badges"),
       role.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
       role.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
       role.owner ? section("Manage Premium",
@@ -1296,7 +1316,7 @@
     if ((role.owner || role.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
     d.body.append(
       item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("Devices", devicesSettings), item("Security", securitySettings),
-      h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
+      item("Support", () => window.TelteSupport.open()),
       button("Sign out", window.TelteAuth.signOut, "danger wide"));
   }
 

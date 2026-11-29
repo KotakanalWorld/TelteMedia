@@ -172,6 +172,19 @@
       link("Sign out", signOut));
   }
 
+  // A banned or deleted account sees why, and can write to support.
+  function blockedScreen(me) {
+    const b = me.blocked;
+    const deleted = b.kind === "deleted";
+    screen(deleted ? "Account deleted" : "Account banned",
+      h("p", {}, deleted ? (b.self ? "You deleted this account. Support can restore it." : "This account was deleted by the TelteMedia team.")
+        : "This account is banned " + (b.until ? "until " + new Date(b.until).toLocaleString("en-GB") : "permanently") + "."),
+      b.reason ? h("p", {}, "Reason: " + b.reason) : null,
+      button("Contact support", () => window.TelteSupport.open({ banned: !deleted }), "primary wide"),
+      button("Check again", start, "wide"),
+      link("Sign out", signOut));
+  }
+
   // ---------- device ----------
   function deviceName() {
     const ua = navigator.userAgent;
@@ -308,6 +321,7 @@
       if (level.data.nextLevel === "aal2" && level.data.currentLevel !== "aal2") return mfaChallenge(start);
       const me = await rpc("get_me");
       if (!me) return completeProfile(session.user);
+      if (me.blocked) return blockedScreen(me);
       return await deviceStep(me);
     } catch (e) {
       fail(e);

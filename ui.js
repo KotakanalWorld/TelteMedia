@@ -36,7 +36,11 @@
 
   async function rpc(name, args) {
     const { data, error } = await sb.rpc(name, args);
-    if (error) throw new Error(error.message);
+    if (error) {
+      // Banned or deleted while the app is open: start again, which shows why.
+      if (error.message === "Account blocked" && window.TelteApp && window.TelteApp.running()) location.reload();
+      throw new Error(error.message);
+    }
     return data;
   }
 
