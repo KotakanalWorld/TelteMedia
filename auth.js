@@ -180,7 +180,8 @@
       h("p", {}, deleted ? (b.self ? "You deleted this account. Support can restore it." : "This account was deleted by the TelteMedia team.")
         : "This account is banned " + (b.until ? "until " + new Date(b.until).toLocaleString("en-GB") : "permanently") + "."),
       b.reason ? h("p", {}, "Reason: " + b.reason) : null,
-      button("Contact support", () => window.TelteSupport.open({ banned: !deleted }), "primary wide"),
+      h("p", {}, "To appeal or ask for help, write to support and name your username: @" + me.username + "."),
+      h("a", { class: "btn primary wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Contact support"),
       button("Check again", start, "wide"),
       link("Sign out", signOut));
   }

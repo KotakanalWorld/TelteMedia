@@ -240,13 +240,7 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .doc .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px 20px; margin: 14px 0; }
 .doc .foot { justify-content: flex-start; margin: 14px 0; }
 
-/* support and moderation */
-.ticket { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
-.ticket:hover { background: var(--raised); }
-.thread { display: flex; flex-direction: column; gap: 8px; }
-.note { align-self: flex-start; max-width: 90%; background: var(--raised); border-radius: 12px; padding: 8px 12px; overflow-wrap: anywhere; }
-.note.staff { align-self: flex-end; background: var(--blue-deep); }
-.note small { display: block; }
-.note.staff small { color: #c4d2ff; }
-.note .text { white-space: pre-wrap; }
+/* moderation */
+.entry { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.entry:hover { background: var(--raised); }
 .warn { border: 1px solid var(--danger); border-radius: 10px; padding: 8px 12px; overflow-wrap: anywhere; }
