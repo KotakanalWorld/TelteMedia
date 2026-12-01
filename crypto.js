@@ -122,6 +122,18 @@
   }
   const decryptMessage = async (key, body, iv, meta) => dec.decode(await open(key, iv, body, messageAad(meta)));
 
+  // Every file gets its own random key, which travels inside the message. Stored form: 12 bytes IV, then the ciphertext.
+  async function encryptFile(bytes) {
+    const raw = random(32), iv = random(12);
+    const key = await subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt"]);
+    const data = await subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
+    return { key: b64(raw), blob: new Blob([iv, data], { type: "application/octet-stream" }) };
+  }
+  async function decryptFile(buffer, keyText) {
+    const key = await subtle.importKey("raw", unb64(keyText), { name: "AES-GCM" }, false, ["decrypt"]);
+    return subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(buffer, 0, 12) }, key, new Uint8Array(buffer, 12));
+  }
+
   async function fingerprint(publicText) {
     const h = (await sha256hex(publicText)).slice(0, 20).toUpperCase();
     return h.match(/.{4}/g).join(" ");
@@ -129,6 +141,6 @@
 
   global.TelteCrypto = {
     random, b64, unb64, sha256hex, newPair, exportPublic, createIdentity, openBackup, wrapForDevice, unwrapOnDevice,
-    wrapChatKeys, unwrapChatKey, encryptMessage, decryptMessage, fingerprint,
+    wrapChatKeys, unwrapChatKey, encryptMessage, decryptMessage, fingerprint, encryptFile, decryptFile,
   };
 })(typeof window !== "undefined" ? window : globalThis);

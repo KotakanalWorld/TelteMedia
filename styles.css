@@ -138,9 +138,6 @@ details[open] summary { margin-bottom: 12px; }
 .profile-head .name { justify-content: center; max-width: 100%; }
 .sender.name, button.sender { display: flex; align-items: center; gap: 4px; }
 .mark { width: 16px; height: 16px; flex: none; }
-.mark-owner { fill: #ffcc1f; }
-.mark-admin { fill: #ff3b4e; }
-.mark-verified { fill: none; stroke: #3ea0ff; stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Search */
 .search-box { padding: 8px 10px 2px; }
@@ -244,3 +241,30 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .entry { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
 .entry:hover { background: var(--raised); }
 .warn { border: 1px solid var(--danger); border-radius: 10px; padding: 8px 12px; overflow-wrap: anywhere; }
+
+/* banner behind the profile picture */
+.profile-top.has-banner { display: grid; border-radius: 14px; overflow: hidden; }
+.profile-top.has-banner > * { grid-area: 1 / 1; }
+.profile-top.has-banner > .banner { height: 100%; min-height: 190px; border-radius: 0; }
+.profile-top.has-banner > .banner img { position: absolute; inset: 0; }
+.profile-top.has-banner > .banner { position: relative; }
+.profile-top.has-banner .profile-head { position: relative; justify-content: flex-end; padding: 18px 12px 12px; background: linear-gradient(transparent 35%, rgba(0, 0, 0, .72)); color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .9); }
+.profile-top.has-banner .profile-head small { color: #e8ecf7; }
+.profile-top.has-banner .avatar { border: 3px solid var(--panel); }
+.account-label { border: 1px solid #8a6a14; background: rgba(255, 190, 40, .1); border-radius: 12px; padding: 10px 12px; overflow-wrap: anywhere; }
+.account-label strong { color: #ffcc4d; font-size: 14px; }
+.account-label p { font-size: 13.5px; }
+.label-scam, .label-impersonation { border-color: #93343f; background: rgba(255, 60, 80, .1); }
+.label-scam strong, .label-impersonation strong { color: #ff8a95; }
+/* attachments */
+.attachment { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.attachment .photo { display: block; max-width: 100%; max-height: 360px; border-radius: 10px; }
+.photo-btn { padding: 0; border: 0; background: none; }
+.attachment .btn { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.file-link { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; max-width: 100%; text-decoration: none; color: inherit; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.file-link small { opacity: .7; }
+.mini { font-size: 12px; flex: none; }
+.chat-item.notice { border: 1px solid var(--blue); }
+.login-code { font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center; user-select: all; }
+.cluster-logo { width: 34px; height: 48px; display: block; margin: 0 auto; }
+.bar .options { margin-left: auto; }

@@ -29,7 +29,24 @@
       u.deleted_at ? h("p", { class: "warn" }, "Deleted " + when(u.deleted_at) + (u.deleted_by ? " by @" + u.deleted_by : "") +
         (u.delete_reason ? ". Reason: " + u.delete_reason : "")) : null,
     ];
+    const label = await rpc("get_label", { p_user: u.id });
+    if (label) parts.push(h("p", { class: "warn" }, "Label: " + label.title + ". " + label.note));
     if (u.can_act) {
+      const kind = select("Label", "kind", [["unverified", "Not verified"], ["impersonation", "Claims to be a well-known person"],
+        ["scam", "Warnings received (be careful)"], ["custom", "My own text"]], label ? label.kind : "unverified");
+      const own = h("div", { class: "form" },
+        field("Title (up to 40 characters)", { name: "title", maxlength: "40", value: label && label.kind === "custom" ? label.title : "" }),
+        field("Text (up to 300 characters)", { name: "note", rows: 3, maxlength: "300", value: label && label.kind === "custom" ? label.note : "" }));
+      const chooser = kind.querySelector("select");
+      const showOwn = () => { own.hidden = chooser.value !== "custom"; };
+      chooser.addEventListener("change", showOwn);
+      parts.push(h("details", {}, h("summary", {}, "Account label"),
+        h("p", {}, "Everyone sees it at the bottom of the profile."),
+        form([kind, own], "Save label", async (v) => {
+          await act("staff_set_label", { p_kind: v.kind, p_title: v.title, p_note: v.note }, "Label saved");
+        }),
+        label ? button("Remove label", () => act("staff_set_label", { p_kind: null }, "Label removed"), "danger") : null));
+      showOwn();
       if (u.banned && !u.ban_locked) parts.push(button("Unban", () => act("staff_unban", {}, "Unbanned"), "primary wide"));
       if (u.ban_locked) parts.push(h("small", {}, "Only the owner can change this ban."));
       else {

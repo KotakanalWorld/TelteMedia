@@ -1,7 +1,7 @@
 // Sign in, sign up, two-factor, profile completion, device approval and encryption key setup.
 (function () {
   "use strict";
-  const { cfg, sb, h, show, toast, fail, rpc, field, form, button, captcha, TERMS_VERSION, legalLink, agreement } = window.UI;
+  const { cfg, sb, h, show, toast, fail, rpc, field, form, button, captcha, avatar, TERMS_VERSION, legalLink, agreement } = window.UI;
   const C = window.TelteCrypto;
   let timer = null;
 
@@ -32,7 +32,19 @@
         h("a", { class: "support", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support")))));
   }
   const link = (label, fn) => h("button", { type: "button", class: "link", onclick: fn }, label);
-  const signOut = async () => { await sb.auth.signOut({ scope: "local" }); location.reload(); };
+  const signOut = async () => {
+    // This browser must stop receiving notifications of the account.
+    try {
+      const worker = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+      const subscription = worker && await worker.pushManager.getSubscription();
+      if (subscription) {
+        await sb.rpc("push_remove", { p_endpoint: subscription.endpoint });
+        await subscription.unsubscribe();
+      }
+    } catch (e) { console.warn(e); }
+    await sb.auth.signOut({ scope: "local" });
+    location.reload();
+  };
   const check = ({ error }) => { if (error) throw new Error(error.message); };
 
   async function callFunction(name, body) {
@@ -224,37 +236,107 @@
           return window.TelteApp.start(me, device, local);
         } catch (e) { console.error(e); }
       }
-      return pending(me, local, "Enter your recovery password to unlock your messages on this device.", false);
+      return pending(me, local, "Enter your recovery password to unlock your messages on this device.", false, device.code_ok);
     }
+    const state = await rpc("login_code_state");
+    if (state.required) return codeScreen(me, local, state.sender);
     return pending(me, local, "Approve this device from one you already use (Settings → Devices), or enter your recovery password.", true);
   }
 
-  async function pending(me, local, text, poll) {
+  const registerArgs = async (local) => ({ p_secret_hash: await C.sha256hex(local.secret), p_name: deviceName(), p_public_key: local.publicKey });
+  // Waits for the owner to approve this device by hand.
+  function waitForApproval(local) {
+    clearTimeout(timer);
+    const wait = async () => {
+      try {
+        const d = await rpc("register_device", await registerArgs(local));
+        if (d.approved) return start();
+      } catch (e) { console.error(e); }
+      timer = setTimeout(wait, 5000);
+    };
+    timer = setTimeout(wait, 5000);
+  }
+
+  // ---------- login code ----------
+  let codeSent = false;  // one automatic code per page load
+  async function sendCode() {
+    await rpc("request_login_code");
+    codeSent = true;
+    callFunction("tasks", { action: "code" }).catch(console.warn); // a notification for the owner device
+  }
+  function codeScreen(me, local, sender) {
+    const from = sender ? "@" + sender.username : "TelteMedia security";
+    screen("Login code",
+      sender ? h("div", { class: "profile-head" }, avatar(sender, "big"), h("strong", {}, sender.nickname), h("small", {}, from)) : null,
+      h("p", {}, "A 6-digit code from " + from + " was sent to your owner device. Open TelteMedia there and type the code here."),
+      form([field("Login code", { name: "code", inputmode: "numeric", pattern: "[0-9]{6}", maxlength: "6", required: true, autocomplete: "one-time-code" })], "Confirm", async (v) => {
+        const result = await rpc("confirm_login_code", { p_code: v.code });
+        if (result === "wrong") throw new Error("Wrong code");
+        if (result !== "ok") throw new Error("This code no longer works. Send a new one");
+        await start();
+      }),
+      button("Send a new code", async () => { await sendCode(); toast("Code sent"); }, "wide"),
+      h("div", { class: "row between" }, link("I do not have my owner device", () => lostOwner(me, local)), link("Sign out", signOut)));
+    if (!codeSent) sendCode().catch(fail);
+    waitForApproval(local);
+  }
+
+  // Without the owner device: a code from the account email plus the recovery password.
+  async function lostOwner(me, local) {
+    const { data: { user } } = await sb.auth.getUser();
+    const bot = captcha();
+    let sent = false, confirmed = false;
+    screen("Without the owner device",
+      h("p", {}, "We send a one-time code to " + user.email + ". Together with your recovery password it makes this device the new owner device."),
+      form([bot.el], "Email me a code", async () => {
+        try {
+          check(await sb.auth.signInWithOtp({ email: user.email, options: { shouldCreateUser: false, captchaToken: bot.token() } }));
+          sent = true;
+          toast("Code sent");
+        } finally { bot.reset(); }
+      }),
+      form([
+        field("Code from the email", { name: "code", inputmode: "numeric", required: true, autocomplete: "one-time-code" }),
+        field("Recovery password", { name: "password", type: "password", required: true, autocomplete: "off" }),
+      ], "Unlock", async (v) => {
+        if (!sent) throw new Error("Request a code first");
+        // Check the password first, so that a typing mistake does not use up the email code.
+        const opened = await C.openBackup(await rpc("get_backup"), v.password, me.id, me.public_key);
+        if (!confirmed) {
+          check(await sb.auth.verifyOtp({ email: user.email, token: v.code.trim(), type: "email" }));
+          confirmed = true;
+        }
+        const finish = async () => {
+          await rpc("register_device", await registerArgs(local));
+          await rpc("recover_device", { p_token: opened.token });
+          local.identity = opened.privateKey;
+          local.identityPublic = me.public_key;
+          await save("device:" + me.id, local);
+          await start();
+        };
+        const { data } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (data.nextLevel === "aal2" && data.currentLevel !== "aal2") await mfaChallenge(finish);
+        else await finish();
+      }),
+      h("div", { class: "row between" }, link("I lost my recovery password", () => resetScreen(me)), link("Back", start)));
+  }
+
+  // loggedIn: the device already passed the login code. It only needs the key and must not take over ownership.
+  async function pending(me, local, text, poll, loggedIn) {
     screen(poll ? "New device" : "Unlock messages",
       h("p", {}, text),
       poll ? h("p", { class: "code" }, "Device code: ", h("strong", {}, await C.fingerprint(local.publicKey))) : null,
       form([field("Recovery password", { name: "password", type: "password", required: true, autocomplete: "off" })], "Unlock", async (v) => {
         const backup = await rpc("get_backup");
         const opened = await C.openBackup(backup, v.password, me.id, me.public_key);
-        await rpc("recover_device", { p_token: opened.token });
+        if (!loggedIn) await rpc("recover_device", { p_token: opened.token });
         local.identity = opened.privateKey;
         local.identityPublic = me.public_key;
         await save("device:" + me.id, local);
         await start();
       }),
       h("div", { class: "row between" }, link("I lost my recovery password", () => resetScreen(me)), link("Sign out", signOut)));
-    if (poll) {
-      const wait = async () => {
-        try {
-          const d = await rpc("register_device", {
-            p_secret_hash: await C.sha256hex(local.secret), p_name: deviceName(), p_public_key: local.publicKey,
-          });
-          if (d.approved) return start();
-        } catch (e) { console.error(e); }
-        timer = setTimeout(wait, 5000);
-      };
-      timer = setTimeout(wait, 5000);
-    }
+    if (poll) waitForApproval(local);
   }
 
   function keySetup(me, local, device) {
