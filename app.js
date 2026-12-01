@@ -137,8 +137,9 @@
   }
   function picture(url, alt, more) {
     const box = els.messages;
-    return h("img", { class: "photo", src: url, alt, ...(more || {}), onload: () => {
-      if (box.scrollHeight - box.scrollTop - box.clientHeight < 600) box.scrollTop = box.scrollHeight;
+    return h("img", { class: "photo", src: url, alt, ...(more || {}), onload: (e) => {
+      // Follows the new height only for someone who was at the end before the picture appeared.
+      if (box.scrollHeight - box.scrollTop - box.clientHeight - e.target.offsetHeight < 80) box.scrollTop = box.scrollHeight;
     } });
   }
   function attachmentNode(a) {
@@ -164,7 +165,7 @@
       const url = await localFile(a);
       holder.replaceChildren(h("button", { type: "button", class: "photo-btn", "aria-label": "Save " + a.name, onclick: () => saveFile(url, a.name) }, picture(url, a.name)));
     };
-    const failed = (e) => holder.replaceChildren(h("small", { class: "locked" }, e.message));
+    const failed = (e) => { holder.dataset.failed = "1"; holder.replaceChildren(h("small", { class: "locked" }, e.message)); };
     // Small pictures open by themselves; bigger ones wait for a tap, which saves traffic.
     if (isImage && (blobs.has(a.path) || a.size <= 3 * 1048576)) {
       holder.append(h("small", {}, "Loading photo…"));
@@ -179,11 +180,13 @@
     }
     return holder;
   }
-  function content(text) {
+  // slot: leaves an empty place for the file, so that the message list can put the already loaded one there.
+  function content(text, slot) {
     const a = attachment(text);
     if (!a) return rich(text);
-    return [attachmentNode(a), a.caption ? h("div", {}, rich(a.caption)) : null];
+    return [slot ? h("div", { class: "attachment-slot" }) : attachmentNode(a), a.caption ? h("div", {}, rich(a.caption)) : null];
   }
+  let shownFiles = new Map();  // message id and text -> its picture or file on screen
   const summary = (text) => {
     const a = attachment(text);
     if (!a) return plain(text);
@@ -706,13 +709,13 @@
       if (d !== lastDay) nodes.push(h("div", { class: "day" }, d));
       lastDay = d;
       const mine = m.sender_id === me.id;
-      nodes.push(h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : ""), "data-id": String(m.id) },
+      const bubble = h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : ""), "data-id": String(m.id) },
         chat.type === "group" && !mine ? h("button", {
           type: "button", class: "sender", disabled: !m.sender_id, onclick: () => personCard(m.sender_id).catch(fail),
         }, named(m.sender_name || "Deleted user", m.sender_id), titleChip(m.sender_title, m.sender_color)) : null,
         m.reply_to ? h("button", { type: "button", class: "quote", onclick: () => jumpTo(m.reply_to) },
           m.reply ? [h("strong", {}, m.reply.sender_name || "Message"), h("span", {}, preview(m.reply))] : h("span", {}, "Deleted message")) : null,
-        h("div", { class: m.locked ? "text locked" : "text" }, m.locked || content(m.text)),
+        h("div", { class: m.locked ? "text locked" : "text" }, m.locked || content(m.text, true)),
         m.reactions.length ? h("div", { class: "reactions" }, m.reactions.map((r) => h("button", {
           type: "button", class: "reaction" + (r.mine ? " on" : ""), disabled: !device.can_send, onclick: () => react(m.id, r.emoji).catch(fail),
         }, r.emoji + " " + r.count))) : null,
@@ -720,11 +723,41 @@
           h("button", { type: "button", class: "more-btn", "aria-label": "Message actions", onclick: () => messageMenu(m) }, "⋯"),
           pinned.has(m.id) ? h("span", { title: "Pinned" }, "📌") : null,
           m.edited_at ? h("span", {}, "edited") : null,
-          time(m.created_at), status(chat, m))));
+          time(m.created_at), status(chat, m)));
+      bubble.message = m;
+      nodes.push(bubble);
     }
     if (!current.messages.length) nodes.push(h("p", { class: "empty" }, current.loaded ? "No messages yet." : "Loading…"));
-    box.replaceChildren(...nodes);
+    updateList(box, nodes);
     if (forceBottom || atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  // Changes only what is different. Redrawing everything made the chat jump: pictures vanished for a moment.
+  function updateList(box, nodes) {
+    const old = new Map(Array.from(box.children, (el) => [el.signature, el]));
+    const files = new Map();
+    const wanted = nodes.map((node) => {
+      const m = node.message;
+      const signature = node.outerHTML + (m ? JSON.stringify(m) : "");
+      const key = m && !m.locked && attachment(m.text) ? m.id + ":" + m.text : null;
+      const kept = old.get(signature);
+      if (kept) {
+        if (key) files.set(key, shownFiles.get(key));
+        return kept;
+      }
+      node.signature = signature;
+      if (key) {
+        let file = shownFiles.get(key);
+        if (!file || file.dataset.failed) file = attachmentNode(attachment(m.text));
+        files.set(key, file);
+        node.querySelector(".attachment-slot").replaceWith(file);
+      }
+      return node;
+    });
+    shownFiles = files;
+    const keep = new Set(wanted);
+    for (const el of Array.from(box.children)) if (!keep.has(el)) el.remove();
+    wanted.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
   }
 
   const titleChip = (title, color) => title ? h("span", { class: "title-chip accent-" + color }, title) : null;
