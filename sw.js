@@ -9,10 +9,10 @@ self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // Someone looking at the site right now does not need a notification.
-    if (windows.some((w) => w.visibilityState === "visible" && w.focused)) return;
+    if (!data.test && windows.some((w) => w.visibilityState === "visible" && w.focused)) return;
     await self.registration.showNotification(data.title || "TelteMedia", {
       body: data.body || "New message", icon: "icon-192.png", badge: "icon-64.png",
-      tag: data.chat || "telte", renotify: true, data: { chat: data.chat || null },
+      tag: data.chat || (data.test ? "test" : "telte"), renotify: true, data: { chat: data.chat || null },
     });
   })());
 });

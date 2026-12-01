@@ -1273,7 +1273,30 @@
     const keys = sub.toJSON().keys;
     return rpc("push_save", { p_endpoint: sub.endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
   };
+  // Notifications are on by default. This remembers that the user switched them off on this device.
+  const pushOff = {
+    key: () => "telte-push-off:" + me.id,
+    get() { try { return !!localStorage.getItem(this.key()); } catch (e) { return false; } },
+    set(off) { try { if (off) localStorage.setItem(this.key(), "1"); else localStorage.removeItem(this.key()); } catch (e) { /* private window */ } },
+  };
+  async function autoPush() {
+    if (!pushSupported() || pushOff.get() || !device.can_view) return;
+    if (Notification.permission === "granted") return enablePush();
+    if (Notification.permission !== "default") return;
+    // Browsers only allow the question after a tap or a key press, so it is asked at the first one.
+    const events = ["click", "keydown"];
+    const ask = () => {
+      events.forEach((name) => removeEventListener(name, ask, true));
+      if (Notification.permission === "default" && !pushOff.get()) {
+        // Saying no is the user's choice; only a real failure is reported.
+        enablePush().then(() => toast("Notifications are on"))
+          .catch((e) => { if (Notification.permission === "granted") toast("Notifications: " + e.message, "error"); });
+      }
+    };
+    events.forEach((name) => addEventListener(name, ask, true));
+  }
   async function enablePush() {
+    // The question comes first: some browsers refuse it once the tap is long past.
     if (await Notification.requestPermission() !== "granted") throw new Error("Allow notifications for this site in the browser settings");
     await navigator.serviceWorker.register("sw.js");
     const worker = await navigator.serviceWorker.ready;
@@ -1285,6 +1308,18 @@
     if (sub && sub.options.applicationServerKey && C.b64(sub.options.applicationServerKey) !== C.b64(bytes)) { await sub.unsubscribe(); sub = null; }
     sub = sub || await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
     await saveSubscription(sub);
+  }
+
+  // Goes through every step and says which one fails.
+  async function testPush() {
+    const step = async (name, job) => { try { return await job(); } catch (e) { throw new Error("Failed at: " + name + ". " + e.message); } };
+    await step("turning notifications on in this browser", enablePush);
+    pushOff.set(false);
+    const sub = await currentSubscription();
+    const r = await step("the server function “tasks”", () => window.TelteAuth.callFunction("tasks", { action: "test", endpoint: sub.endpoint }));
+    if (!r.found) throw new Error("The server did not find this device. Reload the page and try again.");
+    if (!r.ok) throw new Error("The browser's notification service refused it: " + (r.status || "no answer") + " " + (r.reason || ""));
+    return "Sent. It should appear within a few seconds. If it does not, allow notifications for your browser in the settings of your phone or computer.";
   }
 
   async function notificationSettings() {
@@ -1299,10 +1334,16 @@
     } else {
       d.body.append(h("p", {}, on ? "Notifications are on for this device." : "Notifications are off for this device."),
         on ? button("Turn off on this device", async () => {
+          pushOff.set(true);
           await rpc("push_remove", { p_endpoint: sub.endpoint });
           await sub.unsubscribe();
           await reload();
-        }, "wide") : button("Turn on notifications", async () => { await enablePush(); toast("Notifications are on"); await reload(); }, "primary wide"));
+        }, "wide") : button("Turn on notifications", async () => { await enablePush(); pushOff.set(false); toast("Notifications are on"); await reload(); }, "primary wide"));
+      const result = h("p", { class: "push-result", role: "status" });
+      d.body.append(button("Send a test notification", async () => {
+        result.textContent = "Checking…";
+        try { result.textContent = await testPush(); } catch (e) { result.textContent = e.message; }
+      }, "wide"), result);
     }
     d.body.append(h("h3", {}, "Notify me about"),
       device.can_send ? form([check("Private chats", "dm", settings.notify_dm), check("Groups", "group", settings.notify_group), check("Channels", "channel", settings.notify_channel)],
@@ -1810,8 +1851,8 @@
       navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && chatById(e.data.openChat)) openChat(e.data.openChat).catch(fail); });
     }
     refreshNotices().catch(console.warn);
-    // Keep this device subscribed, and let the server remove old files.
-    currentSubscription().then((sub) => { if (sub && Notification.permission === "granted" && device.can_view) return saveSubscription(sub); }).catch(console.warn);
+    // Subscribe this device to notifications, and let the server remove old files.
+    autoPush().catch(console.warn);
     window.TelteAuth.callFunction("tasks", { action: "cleanup" }).catch(console.warn);
     if (justPaid) afterPayment();
   }
