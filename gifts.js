@@ -1,0 +1,234 @@
+// Gifts and cluster packs. Every right is checked again in the database; the buttons here are convenience.
+// "Gifts" are pictures from the TelteMedia shop. They are not tokens, not blockchain, and cannot be sold for money.
+(function () {
+  "use strict";
+  const { h, toast, fail, rpc, field, check, form, button, modal, fileUrl, sb, agreement, TERMS_VERSION } = window.UI;
+
+  const day = (iso) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const money = (cents) => "$" + (cents / 100).toFixed(2);
+  const cluster = () => h("img", { class: "cluster-mini", src: "cluster.svg", alt: "clusters" });
+  const price = (n) => h("span", { class: "gift-price" }, cluster(), String(n));
+
+  // One gift as a card. A gift that was upgraded shows its own look on a coloured backdrop.
+  function card(g, extra) {
+    const back = g.backdrop || null;
+    const tag = g.kind === "limited"
+      ? (g.serial ? "#" + g.serial + (g.total ? " of " + g.total : "") : (g.left !== null && g.left !== undefined ? g.left + " left" : "Limited"))
+      : null;
+    return h("div", { class: "gift" + (g.upgraded ? " upgraded" : "") + (g.hidden ? " is-hidden" : ""), style: back ? "--back:" + back : null },
+      h("div", { class: "gift-art" }, h("img", { src: fileUrl("gifts", g.image), alt: g.name, loading: "lazy" })),
+      h("strong", {}, g.name),
+      tag ? h("small", { class: "gift-tag" }, tag) : null,
+      g.upgraded && g.look ? h("small", {}, g.look) : null,
+      extra || null);
+  }
+
+  // ---------- one of my gifts ----------
+  async function myGift(g, after) {
+    const shop = await rpc("gifts_shop");
+    const d = modal(g.name, card(g));
+    const done = async (text) => { toast(text); d.close(); await after(); };
+    d.body.append(...[
+      g.from ? h("small", {}, "From @" + g.from) : null,
+      h("small", {}, "Received " + day(g.at)),
+      g.can_upgrade && shop.upgrades ? button("Upgrade for " + g.upgrade_price + " clusters", async () => {
+        if (!confirm("Upgrade for " + g.upgrade_price + " clusters? You get a random look and backdrop. This cannot be undone.")) return;
+        const n = await rpc("gift_upgrade", { p_id: g.id });
+        d.close();
+        toast("Upgraded: " + (n.look || "new look"));
+        await after();
+      }, "primary wide") : (g.can_upgrade ? h("small", {}, "Upgrades are not open yet.") : null),
+      form([field("Send to username", { name: "u", required: true, placeholder: "@username" })], "Give away", async (v) => {
+        if (!confirm("Give " + g.name + " to " + v.u + "? You cannot take it back.")) return;
+        await rpc("gift_send", { p_id: g.id, p_to: v.u });
+        await done("Sent");
+      }),
+      g.can_sell ? button("Sell to TelteMedia for " + g.sell_value + " clusters", async () => {
+        if (!confirm("Sell " + g.name + " for " + g.sell_value + " clusters? It goes back to the system.")) return;
+        await rpc("gift_sell", { p_id: g.id });
+        await done("Sold for " + g.sell_value + " clusters");
+      }, "wide") : h("small", {}, "Gifts you received can be kept, upgraded or given away. Only the person who bought a gift can sell it."),
+      button(g.hidden ? "Show on my profile" : "Hide from my profile", async () => {
+        await rpc("gift_hide", { p_id: g.id, p_hidden: !g.hidden });
+        await done(g.hidden ? "Shown" : "Hidden");
+      }, "wide"),
+    ].filter(Boolean));
+  }
+
+  // ---------- the section at the bottom of a profile ----------
+  function profileSection(username, isMe) {
+    const box = h("div", { class: "gift-grid" });
+    const wrap = h("div", { class: "gifts-section" }, h("h3", {}, "Gifts"), box);
+    const load = async () => {
+      const list = await rpc("gifts_of", { p_username: isMe ? null : username });
+      box.replaceChildren(...(list.length ? list.map((g) => {
+        const el = card(g);
+        if (isMe) { el.classList.add("tap"); el.tabIndex = 0; el.addEventListener("click", () => myGift(g, async () => { await load(); }).catch(fail)); }
+        return el;
+      }) : [h("p", { class: "empty" }, isMe ? "No gifts yet. Open the shop to get one." : "No gifts yet.")]));
+    };
+    load().catch((e) => box.replaceChildren(h("small", {}, e.message)));
+    wrap.append(isMe ? button("Open the gift shop", () => shop(), "wide") : button("Send a gift", () => shop(username), "wide"));
+    return wrap;
+  }
+
+  // ---------- the shop ----------
+  async function shop(toUsername) {
+    const data = await rpc("gifts_shop");
+    const wallet = await rpc("get_wallet");
+    const me = await rpc("get_me");
+    const d = modal(toUsername ? "Send a gift to @" + toUsername : "Gift shop");
+    const reload = async () => { d.close(); await shop(toUsername); };
+    const grid = h("div", { class: "gift-grid" });
+    for (const g of data.gifts) {
+      const note = !g.active ? "Hidden from the shop"
+        : !g.available ? (g.stock !== null && g.sold >= g.stock ? "Sold out" : "Sale ended")
+        : g.kind === "limited" ? [g.left !== null ? g.left + " of " + g.stock + " left" : null, g.until ? "until " + day(g.until) : null].filter(Boolean).join(" · ") : null;
+      grid.append(card({ ...g, image: g.image, serial: null, total: null, left: null }, h("div", { class: "gift-buy" },
+        price(g.price), note ? h("small", {}, note) : null,
+        button(toUsername ? "Send" : "Buy", async () => {
+          if (!confirm((toUsername ? "Send " : "Buy ") + g.name + " for " + g.price + " clusters" + (toUsername ? " to @" + toUsername : "") + "?")) return;
+          await rpc("gift_buy", { p_gift: g.id, p_to: toUsername || null });
+          toast(toUsername ? "Sent" : "Bought. It is on your profile now.");
+          await reload();
+        }, "primary", g.available ? {} : { disabled: true }))));
+    }
+    d.body.append(...[
+      h("div", { class: "balance-line" }, "Your clusters: ", h("strong", {}, String(wallet.balance))),
+      data.gifts.length ? grid : h("p", { class: "empty" }, "The shop is empty for now."),
+      toUsername ? null : h("small", {}, "To send a gift to someone, open their profile and press “Send a gift”."),
+      me.is_owner ? button("Owner: manage gifts", async () => { d.close(); await editor(); }, "wide") : null,
+    ].filter(Boolean));
+  }
+
+  // ---------- owner: files ----------
+  async function uploadImage(file, myId) {
+    if (!file) throw new Error("Choose a picture");
+    const ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" })[file.type];
+    if (!ext) throw new Error("Use PNG, JPG, WEBP or GIF");
+    if (file.size > 2 * 1024 * 1024) throw new Error("Up to 2 MB");
+    const path = myId + "/" + Date.now() + "-" + Math.floor(Math.random() * 1e6) + "." + ext;
+    const { error } = await sb.storage.from("gifts").upload(path, file, { contentType: file.type });
+    if (error) throw new Error(error.message);
+    return path;
+  }
+  const pictureField = (label) => { const input = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif" }); return { input, el: h("label", { class: "field" }, h("span", {}, label), input) }; };
+  const localInput = (iso) => { if (!iso) return ""; const x = new Date(iso); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
+
+  // ---------- owner: list ----------
+  async function editor() {
+    const data = await rpc("gifts_shop");
+    const d = modal("Manage gifts");
+    const reload = async () => { d.close(); await editor(); };
+    d.body.append(...[
+      button("New gift", async () => { d.close(); await giftForm(null); }, "primary wide"),
+      ...data.gifts.map((g) => h("button", { type: "button", class: "entry", onclick: () => { d.close(); giftForm(g).catch(fail); } },
+        h("strong", {}, g.name + (g.active ? "" : " (hidden)")),
+        h("small", {}, (g.kind === "limited" ? "Limited" : "Regular") + " · " + g.price + " clusters · sold " + g.sold +
+          (g.stock ? " of " + g.stock : "") + (g.until ? " · until " + day(g.until) : "")))),
+      h("h3", {}, "Rules"),
+      form([
+        check("Upgrades are open", "up", data.upgrades),
+        check("Everyone may sell gifts, also people who received them", "all", data.everyone_sells),
+        field("The system pays this percent of the price when a gift is sold", { name: "p", type: "number", min: "1", max: "100", step: "1", value: String(data.sell_percent), required: true }),
+      ], "Save rules", async (v) => {
+        await rpc("gift_settings", { p_upgrades: v.up, p_everyone_sells: v.all, p_sell_percent: Number(v.p) });
+        toast("Saved");
+        await reload();
+      }),
+    ].filter(Boolean));
+  }
+
+  // ---------- owner: one gift ----------
+  async function giftForm(g) {
+    const me = await rpc("get_me");
+    const d = modal(g ? "Edit " + g.name : "New gift");
+    const kind = h("select", { name: "kind" }, [["regular", "Regular: always on sale"], ["limited", "Limited: a quantity, a last day, or both"]]
+      .map(([v, t]) => h("option", { value: v, selected: g && g.kind === v }, t)));
+    const limited = h("div", { class: "form" },
+      field("How many exist (leave empty for no cap)", { name: "stock", type: "number", min: "1", max: "1000000", step: "1", value: g && g.stock ? String(g.stock) : "" }),
+      field("Can be bought until (leave empty for no end date)", { name: "until", type: "datetime-local", value: localInput(g && g.until) }));
+    const sync = () => { limited.hidden = kind.value !== "limited"; };
+    kind.addEventListener("change", sync);
+    const pic = pictureField(g ? "New picture (leave empty to keep)" : "Picture (PNG, JPG, WEBP or GIF, up to 2 MB)");
+    const upgradePrice = field("Upgrade price in clusters", { name: "uprice", type: "number", min: "1", max: "1000000", step: "1", value: g && g.upgrade_price ? String(g.upgrade_price) : "" });
+    const body = form([
+      field("Name", { name: "name", required: true, maxlength: "40", value: g ? g.name : "" }),
+      h("label", { class: "field" }, h("span", {}, "Type"), kind), limited,
+      field("Price in clusters", { name: "price", type: "number", required: true, min: "1", max: "1000000", step: "1", value: g ? String(g.price) : "" }),
+      pic.el,
+      check("Can be upgraded (random look from the list below)", "can", g && g.can_upgrade), upgradePrice,
+      check("On sale", "active", g ? g.active : true),
+    ], g ? "Save" : "Create", async (v) => {
+      const image = pic.input.files[0] ? await uploadImage(pic.input.files[0], me.id) : (g && g.image_path_raw) || (g && g.image);
+      if (!image) throw new Error("Choose a picture");
+      const limitedKind = v.kind === "limited";
+      const id = await rpc("gift_save", {
+        p_id: g ? g.id : null, p_name: v.name, p_kind: v.kind, p_price: Number(v.price), p_image: image,
+        p_stock: limitedKind && v.stock ? Number(v.stock) : null, p_until: limitedKind && v.until ? new Date(v.until).toISOString() : null,
+        p_can_upgrade: v.can, p_upgrade_price: v.can ? Number(v.uprice || 0) : 0, p_active: v.active,
+      });
+      toast("Saved");
+      d.close();
+      const fresh = (await rpc("gifts_shop")).gifts.find((x) => x.id === id);
+      await giftForm(fresh);
+    });
+    d.body.append(body);
+    sync();
+    if (!g) return;
+    // looks used by upgrades
+    d.body.append(h("h3", {}, "Looks for upgrades"),
+      h("small", {}, "An upgrade picks one of these at random. A higher weight means it is more common. The backdrop colour is random too."),
+      ...(g.variants.length ? g.variants.map((x) => h("div", { class: "member" },
+        h("img", { class: "gift-mini", src: fileUrl("gifts", x.image), alt: "" }), h("span", { class: "grow" }, x.name + " · weight " + x.weight),
+        button("Delete", async () => { await rpc("gift_variant_delete", { p_id: x.id }); toast("Deleted"); d.close(); await reopen(g.id); }, "danger"))) : [h("small", {}, "No looks yet.")]));
+    const vpic = pictureField("Picture of the look");
+    d.body.append(form([field("Name of the look", { name: "vn", required: true, maxlength: "40" }),
+      field("Weight (1-1000)", { name: "vw", type: "number", min: "1", max: "1000", step: "1", value: "10", required: true }), vpic.el], "Add look", async (v) => {
+      const image = await uploadImage(vpic.input.files[0], me.id);
+      await rpc("gift_variant_add", { p_gift: g.id, p_name: v.vn, p_image: image, p_weight: Number(v.vw) });
+      toast("Added");
+      d.close();
+      await reopen(g.id);
+    }));
+    d.body.append(button("Remove this gift", async () => {
+      if (!confirm("Remove " + g.name + "? If people own it, it is only hidden from the shop.")) return;
+      const r = await rpc("gift_delete", { p_id: g.id });
+      toast(r === "hidden" ? "Hidden from the shop" : "Removed");
+      d.close();
+      await editor();
+    }, "danger wide"));
+  }
+  async function reopen(id) { const g = (await rpc("gifts_shop")).gifts.find((x) => x.id === id); await giftForm(g); }
+
+  // ---------- packs of clusters ----------
+  async function packs(onDone) {
+    const list = await rpc("get_packs");
+    const accept = h("label", { class: "check agree" }, h("input", { type: "checkbox", name: "agree" }),
+      h("span", {}, "I agree to the ", window.UI.legalLink("terms.html", "Terms of Service"), " and ", window.UI.legalLink("privacy.html", "Privacy Policy")));
+    const buy = async (p) => {
+      if (!accept.querySelector("input").checked) throw new Error("Accept the Terms of Service and Privacy Policy");
+      await rpc("accept_terms", { p_version: TERMS_VERSION });
+      const payment = await rpc("start_pack_payment", { p_pack: p.id });
+      const { url } = await window.TelteAuth.callFunction("checkout", { payment });
+      if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
+      location.assign(url);
+    };
+    return h("div", { class: "packs" }, h("h3", {}, "Buy clusters"),
+      ...list.map((p) => button(p.clusters + " clusters · " + money(p.usd_cents), () => buy(p), "wide", p.ready ? {} : { disabled: true, title: "Not on sale yet" })),
+      accept,
+      h("small", {}, "Clusters are for gifts inside TelteMedia only. They cannot be sent to other people or exchanged for money. Paid securely through Creem. ",
+        window.UI.legalLink("pricing.html", "Pricing and refunds")));
+  }
+
+  // ---------- notices from TelteMedia ----------
+  async function notices() {
+    const list = await rpc("get_notices");
+    if (!list.length) return;
+    const last = list[list.length - 1].id;
+    const d = modal("TelteMedia", ...list.map((n) => h("p", { class: "info" }, h("small", {}, day(n.at) + (n.kind === "staff" ? " · from the team" : "")), n.text)),
+      button("OK", async () => { await rpc("dismiss_notices", { p_upto: last }); d.close(); }, "primary wide"));
+  }
+
+  window.TelteGifts = { profileSection, shop, editor, packs, notices };
+})();

@@ -9,7 +9,7 @@
 
   // After paying, Creem sends the buyer back to the site with ?paid=1. This only shows a message:
   // Premium itself is switched on by the server when Creem confirms the money.
-  let justPaid = new URLSearchParams(location.search).has("paid");
+  let justPaid = new URLSearchParams(location.search).get("paid");  // "1" Premium, "clusters" a pack
   if (justPaid) history.replaceState(null, "", location.pathname + location.hash);
 
   // An invite link looks like https://site/#join=CODE. Remember it until the person is signed in.
@@ -607,7 +607,7 @@
       els.topics.replaceChildren(
         ...chat.topics.map((t) => h("button", {
           type: "button", class: "topic" + (t.id === current.topicId ? " active" : ""), onclick: () => openChat(chat.id, t.id),
-        }, (t.emoji || "#") + " " + t.name)),
+        }, (t.emoji || "#") + " " + t.name + (t.post_admins ? " 🔒" : ""))),
         ...(may(chat, "topics") ? [
           h("button", { type: "button", class: "topic add", onclick: () => editTopic() }, "+ Topic"),
           h("button", { type: "button", class: "topic add", onclick: () => editTopic(chat.topics.find((t) => t.id === current.topicId)) }, "Edit topic"),
@@ -671,7 +671,14 @@
   }
 
   const canWrite = (chat) => device.can_send && !(chat.type === "channel" && chat.role === "member")
-    && !(chat.type === "group" && chat.role === "member" && chat.post_admins);
+    && !(chat.type === "group" && chat.role === "member" && chat.post_admins)
+    && !topicLocked(chat);
+  // A topic where only admins write (rules, news). Applies to the topic that is open now.
+  const topicLocked = (chat) => {
+    if (chat.type !== "group" || chat.role !== "member" || !current || current.id !== chat.id) return false;
+    const t = chat.topics.find((x) => x.id === current.topicId);
+    return !!(t && t.post_admins);
+  };
 
   async function react(id, emoji) {
     await rpc("react", { p_message: id, p_emoji: emoji });
@@ -830,7 +837,7 @@
     let blocked = "";
     if (!device.can_send) blocked = "This device is read-only";
     else if (chat.type === "channel" && chat.role === "member") blocked = "Only admins can post in this channel";
-    else if (!canWrite(chat)) blocked = "Only admins can write in this group";
+    else if (!canWrite(chat)) blocked = topicLocked(chat) && !chat.post_admins ? "Only admins can write in this topic" : "Only admins can write in this group";
     els.input.disabled = !!blocked;
     els.send.disabled = !!blocked;
     els.attach.disabled = !!blocked || chat.type === "bot";
@@ -1015,10 +1022,12 @@
       EMOJIS.map((x) => h("button", { type: "button", onclick: () => { input.value = x; } }, x)));
     const d = modal(topic ? "Edit topic" : "New topic", form([
       field("Topic name", { name: "n", required: true, maxlength: "40", value: topic ? topic.name : "" }), emoji, picker,
+      check("Only admins can write here (good for rules and news)", "lock", !!(topic && topic.post_admins)),
     ], topic ? "Save" : "Create", async (v) => {
       let id = topic && topic.id;
       if (topic) await rpc("update_topic", { p_topic: id, p_name: v.n, p_emoji: v.e });
       else id = await rpc("create_topic", { p_chat: chatId, p_name: v.n, p_emoji: v.e });
+      if (v.lock !== !!(topic && topic.post_admins)) await rpc("set_topic_rules", { p_topic: id, p_post_admins: v.lock });
       d.close();
       await refreshChats();
       if (!topic) await openChat(chatId, id);
@@ -1068,7 +1077,8 @@
       labelNote(label),
       p.public_key && userId !== me.id ? row("Safety code", await C.fingerprint(p.public_key)) : null,
       userId !== me.id && device.can_send ? button("Send message", async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null,
-      userId !== me.id && isStaff() ? button("Manage user", () => window.TelteSupport.userCard(p.username), "wide") : null);
+      userId !== me.id && isStaff() ? button("Manage user", () => window.TelteSupport.userCard(p.username), "wide") : null,
+      window.TelteGifts.profileSection(p.username, userId === me.id));
   }
   const isStaff = () => { const role = badges.get(me.id) || {}; return !!(role.owner || role.admin) && device.can_manage; };
 
@@ -1750,20 +1760,12 @@
     const w = await rpc("get_wallet");
     const d = modal("Clusters");
     const reload = async () => { d.close(); await walletScreen(); };
-    const amount = field("Amount", { name: "a", type: "number", required: true, min: "1", max: "1000000", step: "1", inputmode: "numeric" });
+    const kinds = { pack: "Bought clusters", pack_refund: "Refund", gift_buy: "Gift", gift_sell: "Gift sold", gift_upgrade: "Gift upgrade" };
     d.body.append(...[
-      h("div", { class: "balance" }, h("img", { class: "cluster-logo", src: "cluster.svg", alt: "" }), h("strong", {}, w.balance), h("small", {}, "clusters · 1 cluster = 1 UAH")),
-      button("Buy clusters — Coming soon", () => {}, "wide", { disabled: true }),
+      h("div", { class: "balance" }, h("img", { class: "cluster-logo", src: "cluster.svg", alt: "" }), h("strong", {}, w.balance), h("small", {}, "clusters")),
+      device.can_send ? await window.TelteGifts.packs() : h("p", {}, "This device is read-only: buy clusters from another device."),
+      button("Gift shop", async () => { d.close(); await window.TelteGifts.shop(); }, "wide"),
       button("Premium, " + PRICE + " per month", async () => { d.close(); await premiumScreen(); }, "wide"),
-      h("h3", {}, "Send clusters"),
-      device.can_send ? form([field("To username", { name: "u", required: true, placeholder: "@username" }), amount], "Send", async (v) => {
-        const n = Number(v.a);
-        if (!Number.isInteger(n) || n < 1) throw new Error("Enter a whole number");
-        if (!confirm("Send " + n + " clusters to " + v.u + "?")) return;
-        await rpc("transfer_clusters", { p_username: v.u, p_amount: n });
-        toast("Sent");
-        await reload();
-      }) : h("p", {}, "This device is read-only."),
       me.is_owner && device.can_manage ? h("details", {}, h("summary", {}, "Owner: issue clusters"), form([
         field("To username", { name: "u", required: true }),
         field("Amount", { name: "a", type: "number", required: true, min: "1", max: "1000000" }),
@@ -1774,9 +1776,14 @@
       })) : null,
       h("h3", {}, "History"),
       ...(w.history.length ? w.history.map((t) => h("div", { class: "tx" },
-        h("span", {}, (t.kind === "issue" && t.incoming ? "Issued by TelteMedia" : (t.incoming ? "From @" : "To @") + (t.other || "deleted")) + " · " + day(t.created_at)),
+        h("span", {}, (t.kind === "issue" ? "Issued by TelteMedia" : t.kind === "transfer" ? (t.incoming ? "From @" : "To @") + (t.other || "deleted")
+          : (kinds[t.kind] || t.kind) + (t.note && t.kind.startsWith("gift") ? ": " + t.note : "")) + " · " + day(t.created_at)),
         h("strong", { class: t.incoming ? "plus" : "" }, (t.incoming ? "+" : "−") + t.amount))) : [h("p", { class: "empty" }, "No operations yet.")]),
     ].filter(Boolean));
+  }
+
+  async function myGifts() {
+    modal("Gifts", window.TelteGifts.profileSection(me.username, true));
   }
 
   async function adminPanel() {
@@ -1796,6 +1803,10 @@
       h("h3", {}, "Roles and badges"),
       role.owner ? section("Give admin (red shield)", action("Admin added", "set_admin", "Make admin", true)) : null,
       role.owner ? section("Remove admin", action("Admin removed", "set_admin", "Remove admin", false)) : null,
+      role.owner ? section("Senior admin",
+        h("p", {}, "A senior admin sees the public side of an account (profile, device names, public groups and channels), fixes names, removes pictures and signs devices out. Never private chats. Every action is logged and the person is told."),
+        action("Senior admin set", "set_senior", "Make senior admin", true), action("Senior admin removed", "set_senior", "Remove senior role", false)) : null,
+      role.owner ? button("Gifts", () => window.TelteGifts.editor(), "wide") : null,
       role.owner ? section("Manage Premium",
         form([
           field("Username", { name: "u", required: true, placeholder: "@username" }),
@@ -1829,7 +1840,7 @@
     const role = badges.get(me.id) || {};
     if ((role.owner || role.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
     d.body.append(
-      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("My bots", () => window.TelteBots.myBots(botContext())), item("Devices", devicesSettings), item("Security", securitySettings),
+      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("Gifts", myGifts), item("My bots", () => window.TelteBots.myBots(botContext())), item("Devices", devicesSettings), item("Security", securitySettings),
       item("Notifications", notificationSettings),
       h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
       button("Sign out", window.TelteAuth.signOut, "danger wide"));
@@ -1980,6 +1991,8 @@
     autoPush().catch(console.warn);
     window.TelteAuth.callFunction("tasks", { action: "cleanup" }).catch(console.warn);
     if (justPaid) afterPayment();
+    window.TelteGifts.notices().catch(console.warn);
+    setInterval(() => window.TelteGifts.notices().catch(console.warn), 90000);
   }
 
   function openLinked() {
@@ -1991,7 +2004,22 @@
 
   // The confirmation from Creem may arrive a little later than the buyer.
   function afterPayment() {
+    const kind = justPaid;
     justPaid = false;
+    if (kind === "clusters") {
+      toast("Thank you! Your clusters arrive as soon as the payment is confirmed.");
+      rpc("get_wallet").then((first) => {
+        const wait = (tries) => setTimeout(async () => {
+          try {
+            const w = await rpc("get_wallet");
+            if (w.balance !== first.balance) { toast("Clusters added: you have " + w.balance); return; }
+          } catch (e) { console.warn(e); }
+          if (tries > 1) wait(tries - 1);
+        }, 4000);
+        wait(10);
+      }).catch(console.warn);
+      return;
+    }
     toast("Thank you! Premium turns on as soon as the payment is confirmed.");
     const before = mine.until;
     if (before && new Date(before) > new Date()) toast("Premium is active until " + day(before));

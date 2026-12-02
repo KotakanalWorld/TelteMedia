@@ -29,6 +29,7 @@
       u.deleted_at ? h("p", { class: "warn" }, "Deleted " + when(u.deleted_at) + (u.deleted_by ? " by @" + u.deleted_by : "") +
         (u.delete_reason ? ". Reason: " + u.delete_reason : "")) : null,
     ];
+    const rank = await rpc("staff_rank").catch(() => "admin");
     const label = await rpc("get_label", { p_user: u.id });
     if (label) parts.push(h("p", { class: "warn" }, "Label: " + label.title + ". " + label.note));
     if (u.can_act) {
@@ -76,6 +77,33 @@
             await reload();
           })));
       }
+    }
+    if (u.can_act && (rank === "owner" || rank === "senior")) {
+      parts.push(h("details", {}, h("summary", {}, "Senior admin tools"),
+        h("p", {}, "You see only the public side of the account. Private chats cannot be read. Everything here is logged and the person is told."),
+        button("Look at profile, devices and public groups", async () => {
+          const v = await rpc("senior_view", { p_username: u.username });
+          const w = modal("@" + v.username, h("p", { class: "info" }, h("small", {}, "Nickname"), v.nickname),
+            h("h3", {}, "Devices"),
+            ...(v.devices.length ? v.devices.map((x) => h("p", { class: "info" }, h("small", {}, when(x.created_at) + (x.approved ? "" : " · waiting for approval")),
+              x.name + (x.can_send ? "" : " · read-only") + (x.can_manage ? " · manages devices" : ""))) : [h("small", {}, "No devices.")]),
+            h("h3", {}, "Public groups and channels"),
+            ...(v.chats.length ? v.chats.map((x) => h("p", { class: "info" }, h("small", {}, x.type + " · " + x.role + " · " + x.members + " members"),
+              x.name + " @" + x.handle)) : [h("small", {}, "None.")]));
+          return w;
+        }, "wide"),
+        form([field("New nickname (empty = keep)", { name: "nick", maxlength: "40" }), field("New username (empty = keep)", { name: "uname", maxlength: "24" }), reason()],
+          "Change name", async (v) => {
+            await rpc("senior_set_names", { p_username: u.username, p_nickname: v.nick, p_new_username: v.uname, p_reason: v.reason });
+            toast("Changed");
+            d.close();
+            await userCard(v.uname ? v.uname.toLowerCase() : u.username);
+          }),
+        form([reason()], "Remove profile picture", async (v) => { await act("senior_clear_avatar", { p_reason: v.reason }, "Picture removed"); }),
+        form([reason()], "Sign out all devices", async (v) => {
+          if (!confirm("Sign out every device of @" + u.username + "? They come back with their recovery key.")) return;
+          await act("senior_reset_sessions", { p_reason: v.reason }, "Signed out");
+        })));
     }
     if (u.payments && u.payments.length) {
       parts.push(h("details", {}, h("summary", {}, "Payments"), u.payments.map((p) => h("p", { class: "info" },

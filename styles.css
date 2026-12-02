@@ -286,3 +286,23 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .doc pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow-x: auto; font-size: 13px; overflow-wrap: normal; }
 .member.balance strong { font-size: 14px; }
 .member.balance > strong { flex: none; overflow-wrap: anywhere; }
+
+/* gifts */
+.cluster-mini { width: 14px; height: 20px; vertical-align: -4px; margin-right: 4px; }
+.gift-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+.gift { --back: var(--raised); display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center; padding: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); min-width: 0; }
+.gift strong { overflow-wrap: anywhere; font-size: 14px; }
+.gift-art { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: 10px; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--back) 70%, transparent), color-mix(in srgb, var(--back) 18%, var(--bg)) 80%); overflow: hidden; }
+.gift-art img { max-width: 80%; max-height: 80%; object-fit: contain; }
+.gift.upgraded { border-color: var(--back); box-shadow: 0 0 0 1px var(--back) inset; }
+.gift.is-hidden { opacity: .55; }
+.gift.tap { cursor: pointer; }
+.gift.tap:hover, .gift.tap:focus-visible { border-color: var(--blue); }
+.gift-tag { color: var(--muted); }
+.gift-buy { display: flex; flex-direction: column; gap: 6px; align-items: center; width: 100%; }
+.gift-buy .btn { width: 100%; }
+.gift-price { font-weight: 700; }
+.gift-mini { width: 36px; height: 36px; object-fit: contain; border-radius: 8px; background: var(--raised); }
+.gifts-section { display: flex; flex-direction: column; gap: 10px; }
+.packs { display: flex; flex-direction: column; gap: 8px; }
+.balance-line { text-align: center; color: var(--muted); }

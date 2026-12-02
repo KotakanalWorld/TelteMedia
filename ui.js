@@ -140,7 +140,7 @@
   }
 
   // The same value is in the database (terms_version in update-5.sql). Change both together.
-  const TERMS_VERSION = "2026-11-28";
+  const TERMS_VERSION = "2026-12-02";
   const legalLink = (href, label) => h("a", { href, target: "_blank", rel: "noopener" }, label);
   const agreement = () => h("label", { class: "check agree" },
     h("input", { type: "checkbox", name: "agree", required: true }),
