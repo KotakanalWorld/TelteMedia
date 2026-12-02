@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Bots · TelteMedia</title>
+  <link rel="icon" type="image/png" href="icon-64.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="legal">
+  <main class="doc">
+    <header><img src="icon-64.png" alt="" width="40" height="40"><strong>TelteMedia</strong></header>
+    <nav class="foot"><a href="./">Open TelteMedia</a><a href="pricing.html">Pricing</a><a href="terms.html">Terms</a><a href="privacy.html">Privacy</a></nav>
+    <h1>How to run a bot</h1>
+    <p>A bot is a program that you write and run yourself, on your computer or on a server. Any language that can send HTTPS requests works. TelteMedia does not run your code.</p>
+
+    <h2>Quick start with Python</h2>
+    <ol>
+      <li>In TelteMedia open <b>Menu → My bots → New bot</b>. The username ends in <code>_bot</code>. Free accounts can have 5 bots, Premium accounts 10.</li>
+      <li>Copy the <b>token</b>, the <b>server address</b> and the <b>public key</b>. The token is shown once.</li>
+      <li>Install Python 3 and download <a href="bot.py" download>bot.py</a>.</li>
+      <li>Open a terminal in the folder with the file and run:
+        <p><b>Windows (PowerShell)</b></p>
+<pre>$env:TELTE_URL="server address"
+$env:TELTE_KEY="public key"
+$env:TELTE_TOKEN="token"
+python bot.py</pre>
+        <p><b>Linux and macOS</b></p>
+<pre>TELTE_URL="server address" TELTE_KEY="public key" TELTE_TOKEN="token" python3 bot.py</pre>
+      </li>
+      <li>Open the bot in TelteMedia (search for its username) and press <b>Start</b>. The bot answers only while the program is running. A quiet bot may take up to 15 seconds.</li>
+    </ol>
+
+    <h2>Groups</h2>
+    <p>Group info → Bots → Add bot (the owner, or an admin allowed to add members). The bot receives only commands addressed to it: <code>/command@your_bot</code>, or <code>/command</code> when it is in your command list and no other bot in the group has it. It cannot read any other message.</p>
+
+    <h2>Methods</h2>
+    <p>Send <code>POST {server address}/rest/v1/rpc/{method}</code> with the headers <code>apikey: {public key}</code> and <code>Content-Type: application/json</code>. The body is JSON and always contains <code>p_token</code>. An error comes back as <code>{"message": "…"}</code> with an HTTP error status.</p>
+    <h3>bot_me</h3>
+    <p>Who the token belongs to. Returns <code>id</code>, <code>username</code>, <code>nickname</code>, <code>commands</code>.</p>
+    <h3>bot_set_commands</h3>
+    <p><code>p_commands</code>: up to 20 items <code>{"command": "echo", "description": "repeat your words"}</code>.</p>
+    <h3>bot_get_updates</h3>
+    <p><code>p_done</code>: list of <code>update_id</code> values you have handled. They are removed and not sent again. Returns up to 20 waiting updates:</p>
+<pre>{"update_id": 7, "message_id": 120, "chat_id": "…",
+ "chat_type": "private" or "group", "chat_name": null,
+ "topic_id": null, "text": "/echo hi", "date": "…",
+ "from": {"id": "…", "username": "alice", "nickname": "Alice"}}</pre>
+    <p>Updates that are not collected are deleted after one day.</p>
+    <h3>bot_send</h3>
+    <p><code>p_chat</code>, <code>p_text</code> (1–4000 characters), <code>p_reply</code> (a <code>message_id</code>, optional). In a group, reply to the command so the answer lands in the same topic. Returns the new message id. A bot can write in a private chat after the person has opened it, and in groups where it was added.</p>
+
+    <h2>Limits</h2>
+    <p>Per bot: 40 update requests a minute, 20 messages per 10 seconds, 20 messages a minute to one group. When you see “Too many requests”, wait before trying again.</p>
+
+    <h2>Rules and privacy</h2>
+    <p>Messages to bots and from bots are not end-to-end encrypted. Tell your users what your bot stores. Never ask for passwords or codes. Bots that spam, deceive or break the <a href="terms.html">Terms</a> are removed together with the account behind them.</p>
+  </main>
+</body>
+</html>

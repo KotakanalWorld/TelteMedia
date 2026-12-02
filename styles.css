@@ -268,3 +268,21 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .login-code { font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center; user-select: all; }
 .cluster-logo { width: 34px; height: 48px; display: block; margin: 0 auto; }
 .bar .options { margin-left: auto; }
+
+/* bots and group currency */
+.bot-tag { flex: none; font-size: 10px; font-weight: 800; letter-spacing: .4px; padding: 0 5px; margin-left: 5px; border-radius: 5px; background: var(--raised); border: 1px solid var(--blue); line-height: 1.6; align-self: center; }
+.hint { border-top: 1px solid var(--line); background: var(--panel); padding: 6px max(12px, calc((100% - 820px) / 2)); display: flex; flex-direction: column; gap: 4px; }
+.hint[hidden] { display: none; }
+.commands { display: flex; flex-direction: column; max-height: 180px; overflow-y: auto; }
+.command { display: flex; gap: 10px; align-items: baseline; text-align: left; padding: 6px 4px; border-radius: 8px; }
+.command:hover { background: var(--raised); }
+.command small { opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hint .unsealed { color: #ffc46b; }
+.meta .unsealed { opacity: .85; }
+.coin-chip { flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--line); border-radius: 20px; padding: 4px 10px; font-size: 13px; font-weight: 700; background: var(--raised); }
+.coin-balance { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.member.balance { justify-content: space-between; }
+.start-bot { align-self: center; }
+.doc pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow-x: auto; font-size: 13px; overflow-wrap: normal; }
+.member.balance strong { font-size: 14px; }
+.member.balance > strong { flex: none; overflow-wrap: anywhere; }

@@ -44,7 +44,8 @@
     return b && b.status ? h("span", { class: "status-emoji" }, b.status) : null;
   }
   const named = (name, userId) => [statusIcon(userId), h("span", { class: "name-text" }, name), ...marks(userId)].filter(Boolean);
-  const chatLabel = (c) => c.type === "dm" && c.peer ? named(chatTitle(c), c.peer.id) : [h("span", { class: "name-text" }, chatTitle(c))];
+  const chatLabel = (c) => c.type === "dm" && c.peer ? named(chatTitle(c), c.peer.id)
+    : [h("span", { class: "name-text" }, chatTitle(c)), ...(c.type === "bot" ? [window.TelteBots.tag()] : [])];
   async function refreshBadges() {
     const next = new Map((await rpc("get_badges")).map((b) => [b.id, b]));
     const changed = JSON.stringify([...next]) !== JSON.stringify([...badges]);
@@ -57,8 +58,8 @@
   }
 
   const chatById = (id) => chats.find((c) => c.id === id);
-  const chatTitle = (c) => c.type === "dm" ? (c.peer ? c.peer.nickname : "Deleted user") : c.name;
-  const chatFace = (c) => c.type === "dm" ? (c.peer || { nickname: "?" }) : { name: c.name, avatar_path: c.avatar_path };
+  const chatTitle = (c) => c.type === "dm" ? (c.peer ? c.peer.nickname : "Deleted user") : c.type === "bot" && c.bot ? c.bot.nickname : c.name;
+  const chatFace = (c) => c.type === "dm" ? (c.peer || { nickname: "?" }) : c.type === "bot" && c.bot ? c.bot : { name: c.name, avatar_path: c.avatar_path };
   // What I may do in a group or channel: the owner everything, an admin only what the owner allowed.
   const may = (chat, right) => device.can_send && (chat.role === "owner" || (chat.role === "admin" && !!(chat.rights && chat.rights[right])));
   const time = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -262,11 +263,21 @@
     const deliver = async (body, iv, epoch) => {
       if (edit) return rpc("edit_message", { p_message: edit, p_body: body, p_iv: iv, p_epoch: epoch });
       const args = { p_chat: chatId, p_topic: topicId, p_body: body, p_iv: iv, p_epoch: epoch, p_reply: reply || null };
-      const id = file ? await rpc("send_file", { ...args, p_path: file }) : await rpc("send_message", args);
-      // Tells the other members. A failure here must not look like a failed message.
-      window.TelteAuth.callFunction("tasks", { action: "message", message: Number(id) }).catch(console.warn);
-      return id;
+      return announce(file ? await rpc("send_file", { ...args, p_path: file }) : await rpc("send_message", args));
     };
+    // Tells the other members. A failure here must not look like a failed message.
+    const announce = (id) => { window.TelteAuth.callFunction("tasks", { action: "message", message: Number(id) }).catch(console.warn); return id; };
+    // Messages to bots are not encrypted: the bot's own server has to read them.
+    if (!edit) {
+      const first = chatById(chatId);
+      if (first.type === "bot") return rpc("send_bot_chat", { p_chat: chatId, p_body: text, p_reply: reply || null });
+      const to = !file && window.TelteBots.target(first, text);
+      if (to) {
+        if (to.several) throw new Error("Several bots know /" + to.name + ". Write /" + to.name + "@" + to.several[0]);
+        if (to.currency) return announce(await rpc("currency_command", { p_chat: chatId, p_topic: topicId, p_body: text }));
+        return announce(await rpc("send_command", { p_chat: chatId, p_topic: topicId, p_bot: to.bot.id, p_body: text, p_reply: reply || null }));
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         let chat = chatById(chatId);
@@ -291,9 +302,10 @@
   async function readable(chat, rows) {
     let keys = keyCache.get(chat.id) || new Map();
     const parts = rows.flatMap((m) => m.reply ? [m, m.reply] : [m]);
-    if (chat.type !== "channel" && parts.some((m) => !keys.has(m.epoch))) keys = await loadKeys(chat.id);
+    const sealed = chat.type !== "channel" && chat.type !== "bot";
+    if (sealed && parts.some((m) => !m.plain && !keys.has(m.epoch))) keys = await loadKeys(chat.id);
     const open = async (m) => {
-      if (chat.type === "channel") return { ...m, text: m.body };
+      if (!sealed || m.plain) return { ...m, text: m.body };
       const key = keys.get(m.epoch);
       if (!key || !m.iv) return { ...m, locked: "Encrypted before you had access" };
       try {
@@ -413,7 +425,8 @@
     if (query.length < 2 || !device.can_view) return;
     searchTimer = setTimeout(async () => {
       try {
-        const result = await rpc("search_all", { p_query: query });
+        const [result, bots] = await Promise.all([rpc("search_all", { p_query: query }), rpc("search_bots", { p_query: query })]);
+        result.bots = bots;
         if (no !== searchNo) return;
         found = result;
         renderList();
@@ -428,7 +441,7 @@
     h("div", { class: "face" }, avatar(face)), h("div", { class: "grow" }, h("strong", { class: "name" }, title), h("small", {}, sub)));
 
   function searchNodes() {
-    const mine = chats.filter((c) => [chatTitle(c), c.handle, c.peer && c.peer.username].some((t) => t && t.toLowerCase().includes(query)));
+    const mine = chats.filter((c) => [chatTitle(c), c.handle, c.peer && c.peer.username, c.bot && c.bot.username].some((t) => t && t.toLowerCase().includes(query)));
     const nodes = [];
     if (mine.length) nodes.push(h("div", { class: "section" }, "Your chats"), ...mine.map(chatItem));
     if (found) {
@@ -436,6 +449,9 @@
       const channels = found.channels.filter((n) => !chats.some((c) => c.id === n.id));
       if (people.length) nodes.push(h("div", { class: "section" }, "People"), ...people.map((u) =>
         result(u, named(u.nickname, u.id), "@" + u.username, () => personCard(u.id).catch(fail))));
+      const bots = found.bots.filter((b) => !chats.some((c) => c.bot && c.bot.id === b.id));
+      if (bots.length) nodes.push(h("div", { class: "section" }, "Bots"), ...bots.map((b) =>
+        result(b, [h("span", { class: "name-text" }, b.nickname), window.TelteBots.tag()], "@" + b.username, () => showBot(b.username).catch(fail))));
       if (channels.length) nodes.push(h("div", { class: "section" }, "Groups and channels"), ...channels.map((n) =>
         result(n, n.name, (n.type === "group" ? "Group" : "Channel") + " · @" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
           try {
@@ -450,6 +466,39 @@
     if (!nodes.length) nodes.push(h("p", { class: "empty" }, query.length < 2 ? "Type at least 2 characters" : found ? "Nothing found" : "Searching…"));
     return nodes;
   }
+
+  // ---------- bots ----------
+  async function openBot(username) {
+    if (!device.can_send) throw new Error("This device is read-only");
+    const id = await rpc("open_bot", { p_username: username });
+    clearSearch();
+    await refreshChats();
+    await openChat(id);
+  }
+  const showBot = (username) => window.TelteBots.botCard(username, (d) => {
+    const chat = chats.find((c) => c.bot && c.bot.username === username);
+    const here = chat && current && current.id === chat.id;
+    return [
+      !here && device.can_send ? button("Open chat", async () => { d.close(); await openBot(username); }, "primary wide") : null,
+      chat && device.can_send ? button("Delete this chat", async () => {
+        if (!confirm("Delete the chat with this bot?")) return;
+        await rpc("leave_chat", { p_chat: chat.id });
+        d.close();
+        if (current && current.id === chat.id) closeChat();
+        await refreshChats();
+      }, "danger wide") : null,
+    ];
+  });
+  const botContext = () => ({
+    device: () => device, chat: (id) => chatById(id), refreshChats, openBot, picturePicker, mayWrite: (chat) => canWrite(chat),
+    command: async (chatId, text) => {
+      const chat = chatById(chatId);
+      const topic = current && current.id === chatId ? current.topicId : chat.topics[0].id;
+      const id = await rpc("currency_command", { p_chat: chatId, p_topic: topic, p_body: text });
+      window.TelteAuth.callFunction("tasks", { action: "message", message: Number(id) }).catch(console.warn);
+      if (current && current.id === chatId) await refreshMessages(true);
+    },
+  });
 
   // Chats pinned to the top on this device only. Nothing is sent to the server.
   const pinsName = () => "telte-pins:" + me.id;
@@ -529,13 +578,14 @@
     },
       h("div", { class: "face" }, avatar(chatFace(c)), c.peer && c.peer.online ? h("i", { class: "dot" }) : null),
       h("div", { class: "grow" }, h("strong", { class: "name" }, chatLabel(c)),
-        h("small", {}, c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? (c.handle ? "Group · @" + c.handle : "Private group") : "Channel · @" + c.handle)),
+        h("small", {}, c.type === "bot" ? "Bot · @" + (c.bot ? c.bot.username : "") : c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? (c.handle ? "Group · @" + c.handle : "Private group") : "Channel · @" + c.handle)),
       localPins().includes(c.id) ? h("span", { class: "mini", title: "Pinned on this device" }, "📌") : null,
       c.muted ? h("span", { class: "mini", title: "Notifications are off" }, "🔕") : null,
       c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null);
   }
 
   function subtitle(chat) {
+    if (chat.type === "bot") return "Bot · not end-to-end encrypted";
     if (chat.type === "dm") return (chat.peer && chat.peer.online ? "online" : "offline") + " · end-to-end encrypted";
     if (chat.type === "group") return (current.members.length || "…") + " members · end-to-end encrypted";
     return "Channel · @" + chat.handle + " · not end-to-end encrypted";
@@ -548,8 +598,10 @@
       h("button", { type: "button", class: "icon-btn back", "aria-label": "Back", onclick: closeChat }, "‹"),
       h("button", { type: "button", class: "who", onclick: () => chatInfo().catch(fail) }, avatar(chatFace(chat), "small"),
         h("div", {}, h("strong", { class: "name" }, chatLabel(chat)), h("small", {}, subtitle(chat)))),
+      ...(chat.currency ? [h("button", { type: "button", class: "coin-chip", title: "Your balance in this group",
+        onclick: () => window.TelteBots.currency(botContext(), chat.id).catch(fail) }, "💰 " + chat.currency.mine + " " + chat.currency.name)] : []),
       h("button", { type: "button", class: "icon-btn options", "aria-label": "Chat options", onclick: chatOptions }, "⋮"));
-    els.chat.className = "chat" + (chat.type === "dm" ? "" : " accent-" + chat.color + " wall-" + chat.wallpaper);
+    els.chat.className = "chat" + (chat.type === "dm" || chat.type === "bot" ? "" : " accent-" + chat.color + " wall-" + chat.wallpaper);
     els.topics.hidden = chat.type !== "group";
     if (chat.type === "group") {
       els.topics.replaceChildren(
@@ -602,7 +654,7 @@
     const view = current;
     const chat = chatById(view.id);
     const d = modal("Pinned messages", view.pins.map((m) => h("section", { class: "device" },
-      h("strong", { class: "name" }, named(m.sender_name || "Deleted user", m.sender_id)),
+      h("strong", { class: "name" }, m.bot ? [m.bot.nickname, window.TelteBots.tag()] : named(m.sender_name || "Deleted user", m.sender_id)),
       h("div", { class: m.locked ? "text locked" : "text" }, m.locked || content(m.text)),
       h("small", {}, day(m.created_at) + " · " + time(m.created_at)),
       h("div", { class: "row" },
@@ -611,7 +663,7 @@
   }
 
   function status(chat, m) {
-    if (m.sender_id !== me.id || chat.type === "channel") return null;
+    if (m.sender_id !== me.id || chat.type === "channel" || chat.type === "bot") return null;
     const others = current.members.filter((x) => x.id !== me.id);
     const seen = others.filter((x) => new Date(x.last_read_at) >= new Date(m.created_at)).length;
     const label = seen === 0 ? "✓ Unread" : chat.type === "dm" ? "✓✓ Read" : "✓✓ Read by " + seen;
@@ -643,7 +695,7 @@
       }, x))) : null,
       device.can_send ? h("div", { class: "inline" }, custom, button("React", async () => { await react(m.id, custom.value); d.close(); })) : null,
       canWrite(chat) ? item("Reply", () => startReply(m)) : null,
-      mine && !m.locked && !attachment(m.text) && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
+      mine && !m.plain && !m.locked && !attachment(m.text) && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
       chat.type === "group" && may(chat, "pin") ? item(pinned ? "Unpin" : "Pin", () => setPin(m.id, !pinned)) : null,
       !m.locked && (attachment(m.text) || { caption: m.text }).caption ? item("Copy text", async () => {
         await navigator.clipboard.writeText(plain((attachment(m.text) || { caption: m.text }).caption));
@@ -686,7 +738,7 @@
     els.context.hidden = !m;
     if (!m) return els.context.replaceChildren();
     els.context.replaceChildren(
-      h("div", { class: "grow" }, h("strong", {}, current.edit ? "Editing message" : "Reply to " + (m.sender_id === me.id ? "yourself" : m.sender_name || "message")),
+      h("div", { class: "grow" }, h("strong", {}, current.edit ? "Editing message" : "Reply to " + (m.sender_id === me.id ? "yourself" : (m.bot && m.bot.nickname) || m.sender_name || "message")),
         h("span", {}, preview(m))),
       h("button", { type: "button", class: "icon-btn", "aria-label": "Cancel", onclick: () => {
         if (current.edit) stopEditing(current);
@@ -710,7 +762,10 @@
       lastDay = d;
       const mine = m.sender_id === me.id;
       const bubble = h("div", { class: "bubble" + (mine && chat.type !== "channel" ? " mine" : ""), "data-id": String(m.id) },
-        chat.type === "group" && !mine ? h("button", {
+        chat.type === "group" && m.bot ? h("button", {
+          type: "button", class: "sender", disabled: !m.bot.username, onclick: () => showBot(m.bot.username).catch(fail),
+        }, h("span", { class: "name-text" }, m.bot.nickname), window.TelteBots.tag()) : null,
+        chat.type === "group" && !mine && !m.bot ? h("button", {
           type: "button", class: "sender", disabled: !m.sender_id, onclick: () => personCard(m.sender_id).catch(fail),
         }, named(m.sender_name || "Deleted user", m.sender_id), titleChip(m.sender_title, m.sender_color)) : null,
         m.reply_to ? h("button", { type: "button", class: "quote", onclick: () => jumpTo(m.reply_to) },
@@ -723,11 +778,18 @@
           h("button", { type: "button", class: "more-btn", "aria-label": "Message actions", onclick: () => messageMenu(m) }, "⋯"),
           pinned.has(m.id) ? h("span", { title: "Pinned" }, "📌") : null,
           m.edited_at ? h("span", {}, "edited") : null,
+          chat.type === "group" && m.plain ? h("span", { class: "unsealed", title: "Readable by the server" + (m.to_bot ? " and by @" + m.to_bot : "") }, "🔓 not encrypted") : null,
           time(m.created_at), status(chat, m)));
       bubble.message = m;
       nodes.push(bubble);
     }
     if (!current.messages.length) nodes.push(h("p", { class: "empty" }, current.loaded ? "No messages yet." : "Loading…"));
+    if (!current.messages.length && current.loaded && chat.type === "bot" && device.can_send) {
+      nodes.push(button("Start", async () => {
+        await sendText(current.id, null, "/start", {});
+        await refreshMessages(true);
+      }, "primary start-bot"));
+    }
     updateList(box, nodes);
     if (forceBottom || atBottom) box.scrollTop = box.scrollHeight;
   }
@@ -771,11 +833,28 @@
     else if (!canWrite(chat)) blocked = "Only admins can write in this group";
     els.input.disabled = !!blocked;
     els.send.disabled = !!blocked;
-    els.attach.disabled = !!blocked;
+    els.attach.disabled = !!blocked || chat.type === "bot";
     const slow = chat.type === "group" && chat.role === "member" && chat.slow_seconds;
-    els.input.placeholder = blocked || (slow ? "Message · slow mode " + duration(chat.slow_seconds) : "Message");
+    els.input.placeholder = blocked || (chat.type === "bot" ? "Message to the bot" : slow ? "Message · slow mode " + duration(chat.slow_seconds) : "Message");
     els.input.maxLength = 4000;
     els.emoji.hidden = !(mine.premium && mine.emoji.length && !blocked);
+    renderHint();
+  }
+
+  // Command suggestions and the warning that a command is not encrypted.
+  function renderHint() {
+    const chat = current && chatById(current.id);
+    const nodes = chat && !els.input.disabled && !current.edit ? window.TelteBots.hint(chat, els.input.value, (text) => {
+      els.input.value = text;
+      els.input.focus();
+      renderHint();
+    }) : [];
+    // Rebuilt only when it changes, so a button is not replaced under a finger.
+    const signature = nodes.map((n) => n.outerHTML).join("");
+    if (els.hint.signature === signature) return;
+    els.hint.signature = signature;
+    els.hint.hidden = !nodes.length;
+    els.hint.replaceChildren(...nodes);
   }
 
   // Redraws a photo: this removes hidden data such as the place where it was taken.
@@ -896,7 +975,13 @@
     const d = modal("New chat");
     const section = (title, el) => h("details", {}, h("summary", {}, title), el);
     const first = section("Direct message", form([field("Username", { name: "u", required: true, placeholder: "@username" })], "Start chat",
-      async (v) => openNew(await rpc("create_dm", { p_username: v.u }), d)));
+      async (v) => {
+        if (/_bot\s*$/i.test(v.u)) {
+          try { return await openNew(await rpc("open_bot", { p_username: v.u }), d); }
+          catch (e) { if (e.message !== "No such bot") throw e; }  // an older account may have such a name
+        }
+        await openNew(await rpc("create_dm", { p_username: v.u }), d);
+      }));
     first.open = true;
     const publicToggle = check("Public group (anyone can find and join it)", "public", false);
     const publicName = field("Group username", { name: "h", pattern: "@?[A-Za-z][A-Za-z0-9_]{3,31}", placeholder: "@mygroup" });
@@ -1012,6 +1097,7 @@
   async function chatInfo() {
     const chat = chatById(current.id);
     if (chat.type === "dm") return chat.peer && personCard(chat.peer.id);
+    if (chat.type === "bot") return chat.bot && showBot(chat.bot.username);
     const members = await rpc("get_members", { p_chat: chat.id });
     const group = chat.type === "group";
     const d = modal(group ? "Group info" : "Channel info");
@@ -1067,6 +1153,11 @@
         await rpc("add_member", { p_chat: chat.id, p_username: v.u });
         await reload();
       }) : null,
+      group ? window.TelteBots.groupBots(chat, may(chat, "add"), reload) : null,
+      group && (chat.currency || chat.role === "owner") ? button(chat.currency ? "💰 " + chat.currency.name : "Group currency", async () => {
+        d.close();
+        await window.TelteBots.currency(botContext(), chat.id);
+      }, "wide") : null,
       group || chat.role !== "member" ? h("h3", {}, (group ? "Members" : "Subscribers") + " · " + members.length) : null,
       ...rows,
       device.can_send ? button("Leave " + chat.type, async () => {
@@ -1738,7 +1829,7 @@
     const role = badges.get(me.id) || {};
     if ((role.owner || role.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
     d.body.append(
-      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("Devices", devicesSettings), item("Security", securitySettings),
+      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("My bots", () => window.TelteBots.myBots(botContext())), item("Devices", devicesSettings), item("Security", securitySettings),
       item("Notifications", notificationSettings),
       h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
       button("Sign out", window.TelteAuth.signOut, "danger wide"));
@@ -1747,7 +1838,7 @@
   // ---------- start ----------
   function build() {
     const input = h("textarea", {
-      rows: 1, placeholder: "Message", "aria-label": "Message", maxlength: "4000",
+      rows: 1, placeholder: "Message", "aria-label": "Message", maxlength: "4000", oninput: () => renderHint(),
       onkeydown: (e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) {
           e.preventDefault();
@@ -1771,6 +1862,7 @@
         input.value = edit ? view.draft || "" : "";
         view.reply = view.edit = null;
         renderContext();
+        renderHint();
         try {
           await sendText(id, topicId, withTokens(text), { reply: reply && reply.id, edit: edit && edit.id });
           await refreshChats();
@@ -1790,10 +1882,10 @@
     const search = h("input", { type: "search", class: "search", placeholder: "Search chats, groups, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
     els = { input, send, emoji, attach: clip, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
       topics: h("div", { class: "topics", hidden: true }), pinned: h("div", { class: "pinned", hidden: true }), messages: h("div", { class: "messages" }),
-      context: h("div", { class: "context", hidden: true }) };
+      context: h("div", { class: "context", hidden: true }), hint: h("div", { class: "hint", hidden: true }) };
     els.chat = h("section", { class: "chat none" },
       h("div", { class: "placeholder" }, h("img", { src: "icon-192.png", alt: "", width: 72, height: 72 }), h("p", {}, "Select a chat to start messaging")),
-      els.header, els.topics, els.pinned, els.messages, els.context, composer);
+      els.header, els.topics, els.pinned, els.messages, els.hint, els.context, composer);
     els.app = h("div", { class: "app" },
       h("aside", { class: "sidebar" },
         h("header", { class: "bar" },
