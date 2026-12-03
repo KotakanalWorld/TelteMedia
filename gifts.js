@@ -214,11 +214,26 @@
       if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
       location.assign(url);
     };
+    const stars = await rpc("stars_info").catch(() => ({ enabled: false }));
+    const buyStars = async (p) => {
+      if (!accept.querySelector("input").checked) throw new Error("Accept the Terms of Service and Privacy Policy");
+      await rpc("accept_terms", { p_version: TERMS_VERSION });
+      await goStars(p.id);
+    };
     return h("div", { class: "packs" }, h("h3", {}, "Buy clusters"),
       ...list.map((p) => button(p.clusters + " clusters · " + money(p.usd_cents), () => buy(p), "wide", p.ready ? {} : { disabled: true, title: "Not on sale yet" })),
+      ...(stars.enabled ? [h("small", {}, "Or pay with Telegram Stars in our bot:"),
+        ...list.filter((p) => p.stars).map((p) => button(p.clusters + " clusters · " + p.stars + " ⭐ Stars", () => buyStars(p), "wide"))] : []),
       accept,
-      h("small", {}, "Clusters are for gifts inside TelteMedia only. They cannot be sent to other people or exchanged for money. Paid securely through Creem. ",
+      h("small", {}, "Clusters are for gifts inside TelteMedia only. They cannot be sent to other people or exchanged for money. Paid securely through Creem or with Telegram Stars. ",
         window.UI.legalLink("pricing.html", "Pricing and refunds")));
+  }
+
+  // An order is made on the server, then the person is sent to the Telegram bot to pay it.
+  async function goStars(item) {
+    const r = await rpc("start_stars_payment", { p_item: item });
+    if (!/^[A-Za-z0-9_]{5,32}$/.test(r.bot) || !/^[0-9a-f-]{36}$/.test(r.payment)) throw new Error("Bad bot address");
+    location.assign("https://t.me/" + r.bot + "?start=" + r.payment);
   }
 
   // ---------- notices from TelteMedia ----------
@@ -230,5 +245,5 @@
       button("OK", async () => { await rpc("dismiss_notices", { p_upto: last }); d.close(); }, "primary wide"));
   }
 
-  window.TelteGifts = { profileSection, shop, editor, packs, notices };
+  window.TelteGifts = { profileSection, shop, editor, packs, notices, goStars };
 })();

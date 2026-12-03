@@ -1630,7 +1630,14 @@
       if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
       location.assign(url);
     }) : h("p", {}, "This device is read-only: buy Premium from another device.");
-    const terms = h("small", {}, "One payment for 30 days, no automatic charges. Taxes may be shown at checkout. Paid securely through Creem. ",
+    // Same order through your own Telegram bot, paid with Stars (only when the owner has switched it on).
+    const stars = await rpc("stars_info").catch(() => ({ enabled: false }));
+    const payStars = (label) => device.can_send && stars.enabled ? form([agreement()], label, async (v) => {
+      if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
+      await rpc("accept_terms", { p_version: TERMS_VERSION });
+      await window.TelteGifts.goStars("premium");
+    }) : null;
+    const terms = h("small", {}, "One payment for 30 days, no automatic charges. Taxes may be shown at checkout. Paid securely through Creem or with Telegram Stars. ",
       legalLink("pricing.html", "Pricing and refunds"));
     if (!mine.premium) {
       d.body.append(
@@ -1638,7 +1645,7 @@
         h("h3", {}, "TelteMedia Premium · " + PRICE + " per month"),
         h("ul", { class: "perks" }, ["Your own pack of up to 20 emoji", "An emoji or a photo as status next to your nickname", "Animated GIF profile picture", "Files up to 50 MB (10 MB without Premium) and a shorter pause between them",
           "Profile banner: a picture, a GIF or moving colours", "Up to 15 public and 20 private groups", "Your own TelteMedia colours"].map((x) => h("li", {}, x))),
-        buy("Get Premium · " + PRICE), terms, usage);
+        buy("Get Premium · " + PRICE), payStars("Pay with Telegram Stars · " + stars.premium + " ⭐") || "", terms, usage);
       return;
     }
 
@@ -1674,7 +1681,7 @@
     d.body.append(
       h("p", {}, mine.forever ? "Premium is always on for the owner." + (mine.until ? " Paid time: until " + day(mine.until) + "." : "")
         : "Premium is active until " + day(mine.until) + "."), usage,
-      part(mine.forever ? "Test the payment" : "Add 30 days · " + PRICE, buy("Pay " + PRICE), terms),
+      part(mine.forever ? "Test the payment" : "Add 30 days · " + PRICE, buy("Pay " + PRICE), payStars("Add 30 days · " + stars.premium + " ⭐") || "", terms),
       part("Status",
         style.status_path ? h("img", { class: "custom-emoji big status-photo", src: fileUrl("premium", style.status_path), alt: "My status photo" }) : null,
         form([photo.el], "Use photo as status", async () => {
