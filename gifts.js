@@ -206,14 +206,6 @@
     const list = await rpc("get_packs");
     const accept = h("label", { class: "check agree" }, h("input", { type: "checkbox", name: "agree" }),
       h("span", {}, "I agree to the ", window.UI.legalLink("terms.html", "Terms of Service"), " and ", window.UI.legalLink("privacy.html", "Privacy Policy")));
-    const buy = async (p) => {
-      if (!accept.querySelector("input").checked) throw new Error("Accept the Terms of Service and Privacy Policy");
-      await rpc("accept_terms", { p_version: TERMS_VERSION });
-      const payment = await rpc("start_pack_payment", { p_pack: p.id });
-      const { url } = await window.TelteAuth.callFunction("checkout", { payment });
-      if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
-      location.assign(url);
-    };
     const stars = await rpc("stars_info").catch(() => ({ enabled: false }));
     const buyStars = async (p) => {
       if (!accept.querySelector("input").checked) throw new Error("Accept the Terms of Service and Privacy Policy");
@@ -221,11 +213,11 @@
       await goStars(p.id);
     };
     return h("div", { class: "packs" }, h("h3", {}, "Buy clusters"),
-      ...list.map((p) => button(p.clusters + " clusters · " + money(p.usd_cents), () => buy(p), "wide", p.ready ? {} : { disabled: true, title: "Not on sale yet" })),
-      ...(stars.enabled ? [h("small", {}, "Or pay with Telegram Stars in our bot:"),
-        ...list.filter((p) => p.stars).map((p) => button(p.clusters + " clusters · " + p.stars + " ⭐ Stars", () => buyStars(p), "wide"))] : []),
+      ...(stars.enabled ? [h("small", {}, "Pay with Telegram Stars in our bot:"),
+        ...list.filter((p) => p.stars).map((p) => button(p.clusters + " clusters · " + p.stars + " ⭐ Stars", () => buyStars(p), "wide"))]
+        : [h("p", {}, "Payments are not open yet.")]),
       accept,
-      h("small", {}, "Clusters are for gifts inside TelteMedia only. They cannot be sent to other people or exchanged for money. Paid securely through Creem or with Telegram Stars. ",
+      h("small", {}, "Clusters are for gifts inside TelteMedia only. They cannot be sent to other people or exchanged for money. Paid with Telegram Stars in our bot. ",
         window.UI.legalLink("pricing.html", "Pricing and refunds")));
   }
 

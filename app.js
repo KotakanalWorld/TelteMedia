@@ -4,11 +4,8 @@
   const { cfg, sb, h, show, toast, fail, rpc, field, check, form, button, modal, avatar, fileUrl, decor, TERMS_VERSION, legalLink, agreement } = window.UI;
   const C = window.TelteCrypto;
 
-  // Shown price of Premium. The amount that is really charged is set in the Creem product, keep them equal.
-  const PRICE = "$2.66";
-
-  // After paying, Creem sends the buyer back to the site with ?paid=1. This only shows a message:
-  // Premium itself is switched on by the server when Creem confirms the money.
+  // Payments are made in Telegram Stars through the TelteMedia bot (the price comes from the server).
+  // A link with ?paid=1 only shows a message: Premium itself is switched on by the server when the bot confirms the payment.
   let justPaid = new URLSearchParams(location.search).get("paid");  // "1" Premium, "clusters" a pack
   if (justPaid) history.replaceState(null, "", location.pathname + location.hash);
 
@@ -1621,31 +1618,24 @@
     const saved = async (name) => { toast("Saved"); await reload(name); };
     const part = (title, ...content) => { const el = section(title, ...content); el.open = title === openSection; return el; };
     const usage = h("p", {}, "My groups: public " + mine.groups.public + " of " + mine.groups.max_public + ", private " + mine.groups.private + " of " + mine.groups.max_private);
-    // One payment, 30 days. Paying again adds 30 days to what is left.
-    const buy = (label) => device.can_send ? form([agreement()], label, async (v) => {
-      if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
-      await rpc("accept_terms", { p_version: TERMS_VERSION });
-      const payment = await rpc("start_payment");
-      const { url } = await window.TelteAuth.callFunction("checkout", { payment });
-      if (!/^https:\/\//.test(url)) throw new Error("Bad payment address");
-      location.assign(url);
-    }) : h("p", {}, "This device is read-only: buy Premium from another device.");
-    // Same order through your own Telegram bot, paid with Stars (only when the owner has switched it on).
+    // One payment, 30 days. Paying again adds 30 days to what is left. Paid with Stars in the TelteMedia Telegram bot.
     const stars = await rpc("stars_info").catch(() => ({ enabled: false }));
-    const payStars = (label) => device.can_send && stars.enabled ? form([agreement()], label, async (v) => {
-      if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
-      await rpc("accept_terms", { p_version: TERMS_VERSION });
-      await window.TelteGifts.goStars("premium");
-    }) : null;
-    const terms = h("small", {}, "One payment for 30 days, no automatic charges. Taxes may be shown at checkout. Paid securely through Creem or with Telegram Stars. ",
+    const payStars = (label) => !device.can_send ? h("p", {}, "This device is read-only: buy Premium from another device.")
+      : !stars.enabled ? h("p", {}, "Payments are not open yet.")
+      : form([agreement()], label, async (v) => {
+        if (!v.agree) throw new Error("Accept the Terms of Service and Privacy Policy");
+        await rpc("accept_terms", { p_version: TERMS_VERSION });
+        await window.TelteGifts.goStars("premium");
+      });
+    const terms = h("small", {}, "One payment for 30 days, no automatic charges. Paid with Telegram Stars in our bot. ",
       legalLink("pricing.html", "Pricing and refunds"));
     if (!mine.premium) {
       d.body.append(
         h("div", { class: "banner fx fx-aurora" }),
-        h("h3", {}, "TelteMedia Premium · " + PRICE + " per month"),
+        h("h3", {}, "TelteMedia Premium · " + (stars.premium || "") + " ⭐ per month"),
         h("ul", { class: "perks" }, ["Your own pack of up to 20 emoji", "An emoji or a photo as status next to your nickname", "Animated GIF profile picture", "Files up to 50 MB (10 MB without Premium) and a shorter pause between them",
           "Profile banner: a picture, a GIF or moving colours", "Up to 15 public and 20 private groups", "Your own TelteMedia colours"].map((x) => h("li", {}, x))),
-        buy("Get Premium · " + PRICE), payStars("Pay with Telegram Stars · " + stars.premium + " ⭐") || "", terms, usage);
+        payStars("Pay with Telegram Stars · " + stars.premium + " ⭐"), terms, usage);
       return;
     }
 
@@ -1681,7 +1671,7 @@
     d.body.append(
       h("p", {}, mine.forever ? "Premium is always on for the owner." + (mine.until ? " Paid time: until " + day(mine.until) + "." : "")
         : "Premium is active until " + day(mine.until) + "."), usage,
-      part(mine.forever ? "Test the payment" : "Add 30 days · " + PRICE, buy("Pay " + PRICE), payStars("Add 30 days · " + stars.premium + " ⭐") || "", terms),
+      part(mine.forever ? "Test the payment" : "Add 30 days · " + stars.premium + " ⭐", payStars("Add 30 days · " + stars.premium + " ⭐"), terms),
       part("Status",
         style.status_path ? h("img", { class: "custom-emoji big status-photo", src: fileUrl("premium", style.status_path), alt: "My status photo" }) : null,
         form([photo.el], "Use photo as status", async () => {
@@ -1772,7 +1762,7 @@
       h("div", { class: "balance" }, h("img", { class: "cluster-logo", src: "cluster.svg", alt: "" }), h("strong", {}, w.balance), h("small", {}, "clusters")),
       device.can_send ? await window.TelteGifts.packs() : h("p", {}, "This device is read-only: buy clusters from another device."),
       button("Gift shop", async () => { d.close(); await window.TelteGifts.shop(); }, "wide"),
-      button("Premium, " + PRICE + " per month", async () => { d.close(); await premiumScreen(); }, "wide"),
+      button("Premium", async () => { d.close(); await premiumScreen(); }, "wide"),
       me.is_owner && device.can_manage ? h("details", {}, h("summary", {}, "Owner: issue clusters"), form([
         field("To username", { name: "u", required: true }),
         field("Amount", { name: "a", type: "number", required: true, min: "1", max: "1000000" }),
@@ -2009,7 +1999,7 @@
     if (chatById(m[1])) openChat(m[1]).catch(fail);
   }
 
-  // The confirmation from Creem may arrive a little later than the buyer.
+  // The confirmation from the bot may arrive a little later than the buyer.
   function afterPayment() {
     const kind = justPaid;
     justPaid = false;
