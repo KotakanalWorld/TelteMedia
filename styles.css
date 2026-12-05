@@ -327,3 +327,4 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .gift-message { display: flex; flex-direction: column; gap: 4px; align-items: center; width: min(220px, 100%); }
 .gift-message .gift { width: 100%; }
 .gift-for { color: var(--muted); }
+.profile-icon { width: 24px; height: 24px; display: block; }

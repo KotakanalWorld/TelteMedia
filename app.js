@@ -2068,7 +2068,7 @@
         h("header", { class: "bar" },
           h("button", { type: "button", class: "icon-btn", "aria-label": "Menu", onclick: menu }, "☰"),
           h("img", { src: "icon-64.png", alt: "", width: 30, height: 30 }), h("strong", { class: "grow" }, "TelteMedia"),
-          h("button", { type: "button", class: "icon-btn", "aria-label": "View my profile", title: "See your profile as others see it", onclick: () => personCard(me.id).catch(fail) }, sym("☻")),
+          h("button", { type: "button", class: "icon-btn", "aria-label": "View my profile", title: "See your profile as others see it", onclick: () => personCard(me.id).catch(fail) }, h("img", { class: "profile-icon", src: "icon-profile.svg", alt: "", width: 24, height: 24 })),
           h("button", { type: "button", class: "icon-btn", "aria-label": "New chat", onclick: newChat }, "+")),
         h("div", { class: "search-box" }, search),
         els.list),
