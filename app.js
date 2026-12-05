@@ -28,6 +28,21 @@
 
   // ---------- badges: owner = yellow hammer, admin = red shield, verified = blue check ----------
   const badges = decor;
+  // Plain text symbols (not emoji) for buttons. \uFE0E asks the system to draw them as text.
+  const sym = (ch) => h("span", { class: "sym", "aria-hidden": "true" }, ch + "\uFE0E");
+  const withSym = (ch, label) => [sym(ch), label];
+  // Groups and channels with a checkmark (given by the team)
+  let verifiedChats = new Set();
+  const chatMark = (id) => verifiedChats.has(id) ? icon("verified") : null;
+  let verifiedAt = 0;
+  async function refreshVerified(force) {
+    if (!force && Date.now() - verifiedAt < 45000) return;   // checkmarks change rarely: look every 45 seconds
+    verifiedAt = Date.now();
+    const next = new Set(await rpc("verified_chats"));
+    const changed = next.size !== verifiedChats.size || [...next].some((id) => !verifiedChats.has(id));
+    verifiedChats = next;
+    if (changed) { renderList(); if (current) renderHeader(); }
+  }
   const TITLES = { owner: "Owner", admin: "Admin", verified: "Verified" };
   const icon = (kind) => h("img", { class: "mark mark-" + kind, src: "badge-" + kind + ".svg", alt: TITLES[kind], title: TITLES[kind] });
   function marks(userId) {
@@ -42,7 +57,7 @@
   }
   const named = (name, userId) => [statusIcon(userId), h("span", { class: "name-text" }, name), ...marks(userId)].filter(Boolean);
   const chatLabel = (c) => c.type === "dm" && c.peer ? named(chatTitle(c), c.peer.id)
-    : [h("span", { class: "name-text" }, chatTitle(c)), ...(c.type === "bot" ? [window.TelteBots.tag()] : [])];
+    : [h("span", { class: "name-text" }, chatTitle(c)), ...(c.type === "bot" ? [window.TelteBots.tag()] : []), ...(c.type === "group" || c.type === "channel" ? [chatMark(c.id)].filter(Boolean) : [])];
   async function refreshBadges() {
     const next = new Map((await rpc("get_badges")).map((b) => [b.id, b]));
     const changed = JSON.stringify([...next]) !== JSON.stringify([...badges]);
@@ -186,13 +201,15 @@
   }
   let shownFiles = new Map();  // message id and text -> its picture or file on screen
   const summary = (text) => {
+    const gift = window.TelteGifts && window.TelteGifts.parse(text);
+    if (gift) return "Gift: " + gift.name;
     const a = attachment(text);
     if (!a) return plain(text);
     if (a.web) return "📎 " + a.name;
     return (a.link || a.type !== "application/octet-stream" ? "🖼 " + (a.caption ? plain(a.caption) : "Photo") : "📎 " + a.name);
   };
   const withTokens = (text) => text.replace(/:([a-z0-9_]{2,20}):/g, (all, name) => {
-    const e = mine.premium && mine.emoji.find((x) => x.name === name);
+    const e = mine.premium && (mine.emoji.find((x) => x.name === name) || (mine.shared || []).find((x) => x.name === name));
     return e ? "⟦e:" + e.id + ":" + name + "⟧" : all;
   });
 
@@ -318,14 +335,17 @@
 
   // ---------- data ----------
   let chatsJob = null;
+  let topicPics = new Map();   // topic id -> picture path of a picture emoji
   function refreshChats() {
     if (!device.can_view) {
       chats = [];
       if (current) closeChat(); else renderList();
       return Promise.resolve();
     }
-    chatsJob = chatsJob || rpc("get_chats").then((list) => {
+    chatsJob = chatsJob || rpc("get_chats").then(async (list) => {
+      const pics = list.some((c) => c.type === "group" && c.topics && c.topics.length) ? await rpc("topic_emoji").catch(() => []) : [];
       chats = list;
+      topicPics = new Map(pics.map((x) => [x.topic, x.path]));
       renderList();
       if (current && !chatById(current.id)) closeChat();
       else if (current) { renderHeader(); renderComposerState(); }
@@ -450,7 +470,7 @@
       if (bots.length) nodes.push(h("div", { class: "section" }, "Bots"), ...bots.map((b) =>
         result(b, [h("span", { class: "name-text" }, b.nickname), window.TelteBots.tag()], "@" + b.username, () => showBot(b.username).catch(fail))));
       if (channels.length) nodes.push(h("div", { class: "section" }, "Groups and channels"), ...channels.map((n) =>
-        result(n, n.name, (n.type === "group" ? "Group" : "Channel") + " · @" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
+        result(n, [h("span", { class: "name-text" }, n.name), chatMark(n.id)].filter(Boolean), (n.type === "group" ? "Group" : "Channel") + " · @" + n.handle + (device.can_send ? " · tap to join" : ""), async () => {
           try {
             if (!device.can_send) throw new Error("This device is read-only");
             const id = await rpc("join_public", { p_handle: n.handle });
@@ -519,8 +539,9 @@
     if (!chat) return;
     const d = modal("Chat options");
     d.body.append(
-      button(localPins().includes(chat.id) ? "Unpin on this device" : "Pin on this device", () => { toggleLocalPin(chat.id); d.close(); }, "wide"),
-      button(chat.muted ? "Turn notifications on" : "Turn notifications off", async () => {
+      chat.type === "dm" ? button(withSym("▨", "Chat background"), () => { d.close(); backgroundSettings(chat); }, "wide") : null,
+      button(withSym("⚑", localPins().includes(chat.id) ? "Unpin on this device" : "Pin on this device"), () => { toggleLocalPin(chat.id); d.close(); }, "wide"),
+      button(withSym("♪", chat.muted ? "Turn notifications on" : "Turn notifications off"), async () => {
         await rpc("set_chat_mute", { p_chat: chat.id, p_on: !chat.muted });
         d.close();
         toast(chat.muted ? "Notifications for this chat are on" : "Notifications for this chat are off");
@@ -576,8 +597,8 @@
       h("div", { class: "face" }, avatar(chatFace(c)), c.peer && c.peer.online ? h("i", { class: "dot" }) : null),
       h("div", { class: "grow" }, h("strong", { class: "name" }, chatLabel(c)),
         h("small", {}, c.type === "bot" ? "Bot · @" + (c.bot ? c.bot.username : "") : c.type === "dm" ? "@" + (c.peer ? c.peer.username : "") : c.type === "group" ? (c.handle ? "Group · @" + c.handle : "Private group") : "Channel · @" + c.handle)),
-      localPins().includes(c.id) ? h("span", { class: "mini", title: "Pinned on this device" }, "📌") : null,
-      c.muted ? h("span", { class: "mini", title: "Notifications are off" }, "🔕") : null,
+      localPins().includes(c.id) ? h("span", { class: "mini", title: "Pinned on this device" }, sym("⚑")) : null,
+      c.muted ? h("span", { class: "mini", title: "Notifications are off" }, sym("∅")) : null,
       c.unread && !(current && current.id === c.id) ? h("span", { class: "badge" }, c.unread > 99 ? "99+" : c.unread) : null);
   }
 
@@ -602,15 +623,111 @@
     els.topics.hidden = chat.type !== "group";
     if (chat.type === "group") {
       els.topics.replaceChildren(
-        ...chat.topics.map((t) => h("button", {
+        ...chat.topics.map((t) => h("span", { class: "topic-wrap" }, h("button", {
           type: "button", class: "topic" + (t.id === current.topicId ? " active" : ""), onclick: () => openChat(chat.id, t.id),
-        }, (t.emoji || "#") + " " + t.name + (t.post_admins ? " 🔒" : ""))),
-        ...(may(chat, "topics") ? [
-          h("button", { type: "button", class: "topic add", onclick: () => editTopic() }, "+ Topic"),
-          h("button", { type: "button", class: "topic add", onclick: () => editTopic(chat.topics.find((t) => t.id === current.topicId)) }, "Edit topic"),
-        ] : []));
+        }, topicPics.has(t.id) ? h("img", { class: "custom-emoji", src: fileUrl("premium", topicPics.get(t.id)), alt: "" }) : (t.emoji || "#"), " " + t.name + (t.post_admins ? " 🔒" : "")),
+          may(chat, "topics") ? h("button", { type: "button", class: "topic-edit", "aria-label": "Edit topic " + t.name, title: "Edit topic", onclick: () => editTopic(t) }, sym("✎")) : null)),
+        ...(may(chat, "topics") ? [h("button", { type: "button", class: "topic add", onclick: () => editTopic() }, "+ Topic")] : []));
     }
     renderPins();
+    applyBackground(chat);
+  }
+
+  // ---------- private chat backgrounds: kept only on this device, one per chat ----------
+  // Settings (small) sit in localStorage, the picture itself in IndexedDB. Nothing is sent to the server.
+  const BG_KEY = "telte-bg:";
+  const bgRead = (id) => { try { return JSON.parse(localStorage.getItem(BG_KEY + id)) || null; } catch (e) { return null; } };
+  const bgWrite = (id, value) => {
+    try { if (value) localStorage.setItem(BG_KEY + id, JSON.stringify(value)); else localStorage.removeItem(BG_KEY + id); return true; } catch (e) { return false; }
+  };
+  const bgDb = () => new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error("This browser cannot keep pictures"));
+    const req = indexedDB.open("telte-local", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("bg");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("Could not open the local storage"));
+  });
+  const bgStore = async (mode, run) => {
+    const db = await bgDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("bg", mode);
+      const req = run(tx.objectStore("bg"));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error("Could not save the picture")); };
+    });
+  };
+  const bgPicture = (id) => bgStore("readonly", (s) => s.get(id)).catch(() => null);
+  let bgUrl = null, bgJob = 0, bgShown = "";
+  const HEX = /^#[0-9a-fA-F]{6}$/;
+  async function applyBackground(chat, force) {
+    const box = els.messages;
+    const setting = chat && chat.type === "dm" ? bgRead(chat.id) : null;
+    const usable = setting && (setting.kind === "image" || (setting.kind === "gradient" && mine && mine.premium && (setting.colors || []).every((c) => HEX.test(c))));
+    const signature = usable ? chat.id + JSON.stringify(setting) : "";
+    if (!force && signature === bgShown) return;
+    bgShown = signature;
+    const job = ++bgJob;
+    box.classList.remove("local-image", "local-gradient", "local-moving");
+    box.style.removeProperty("--bg-image");
+    for (const k of ["--bg-a", "--bg-b", "--bg-c"]) box.style.removeProperty(k);
+    if (!usable) return;
+    if (setting.kind === "gradient") {
+      setting.colors.forEach((c, i) => box.style.setProperty(["--bg-a", "--bg-b", "--bg-c"][i], c));
+      box.classList.add("local-gradient");
+      if (setting.moving) box.classList.add("local-moving");
+      return;
+    }
+    const blob = await bgPicture(chat.id);
+    if (job !== bgJob || !blob) return;
+    if (bgUrl) URL.revokeObjectURL(bgUrl);
+    bgUrl = URL.createObjectURL(blob);
+    box.style.setProperty("--bg-image", 'url("' + bgUrl + '")');
+    box.classList.add("local-image");
+  }
+  // A picture is redrawn smaller (this also removes hidden data) and kept as a JPEG.
+  async function localPicture(file) {
+    if (!file) throw new Error("Choose a picture");
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("Use a PNG, JPEG or WebP picture");
+    if (file.size > 15 * 1024 * 1024) throw new Error("The picture is too big (up to 15 MB)");
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    if (bitmap.close) bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!blob) throw new Error("Could not read this picture");
+    return blob;
+  }
+  function backgroundSettings(chat) {
+    const saved = bgRead(chat.id) || {};
+    const file = fileInput("Picture (PNG, JPEG or WebP)", "image/png,image/jpeg,image/webp");
+    const colors = saved.kind === "gradient" && saved.colors ? saved.colors : ["#3b2a8c", "#0f6fb8", "#12a38a"];
+    const swatch = (i) => h("label", { class: "swatch" }, h("input", { type: "color", name: "c" + i, value: colors[i] }), h("span", {}, "Colour " + (i + 1)));
+    const done = async (text) => { d.close(); await applyBackground(chat, true); toast(text); };
+    const d = modal("Chat background",
+      h("small", {}, "Saved only on this device, only for this chat. The other person does not see it."),
+      form([file.el], "Use this picture", async () => {
+        const blob = await localPicture(file.input.files[0]);
+        await bgStore("readwrite", (s) => s.put(blob, chat.id));
+        if (!bgWrite(chat.id, { kind: "image" })) throw new Error("Your browser blocks local storage");
+        await done("Background saved");
+      }),
+      mine.premium
+        ? form([h("div", { class: "row" }, swatch(0), swatch(1), swatch(2)), check("Moving colours", "moving", !!saved.moving)], "Use these colours", async (v) => {
+          const picked = [v.c0, v.c1, v.c2].map((c) => String(c || "").toLowerCase());
+          if (!picked.every((c) => HEX.test(c))) throw new Error("Pick three colours");
+          if (!bgWrite(chat.id, { kind: "gradient", colors: picked, moving: !!v.moving })) throw new Error("Your browser blocks local storage");
+          await done("Background saved");
+        })
+        : h("p", { class: "info" }, h("small", {}, "Premium"), "Colour gradients that flow and shimmer are for Premium people.",
+          button(withSym("★", "See Premium"), () => { d.close(); premiumScreen(); }, "wide")),
+      (saved.kind ? button(withSym("✕", "Remove background"), async () => {
+        bgWrite(chat.id, null);
+        await bgStore("readwrite", (s) => s.delete(chat.id)).catch(() => {});
+        await done("Background removed");
+      }, "danger wide") : null));
   }
 
   // ---------- pinned messages ----------
@@ -631,7 +748,7 @@
     els.pinned.hidden = !pins.length;
     if (!pins.length) return els.pinned.replaceChildren();
     els.pinned.replaceChildren(h("button", { type: "button", class: "pinned-open", onclick: showPins },
-      h("strong", {}, "📌 Pinned" + (pins.length > 1 ? " (" + pins.length + ")" : "")), h("span", {}, preview(pins[0]))));
+      h("strong", {}, sym("⚑"), " Pinned" + (pins.length > 1 ? " (" + pins.length + ")" : "")), h("span", {}, preview(pins[0]))));
   }
 
   async function setPin(id, on) {
@@ -698,14 +815,14 @@
         type: "button", onclick: () => { d.close(); react(m.id, x).catch(fail); },
       }, x))) : null,
       device.can_send ? h("div", { class: "inline" }, custom, button("React", async () => { await react(m.id, custom.value); d.close(); })) : null,
-      canWrite(chat) ? item("Reply", () => startReply(m)) : null,
-      mine && !m.plain && !m.locked && !attachment(m.text) && canWrite(chat) ? item("Edit", () => startEditing(m)) : null,
-      chat.type === "group" && may(chat, "pin") ? item(pinned ? "Unpin" : "Pin", () => setPin(m.id, !pinned)) : null,
-      !m.locked && (attachment(m.text) || { caption: m.text }).caption ? item("Copy text", async () => {
+      canWrite(chat) ? item(withSym("↩", "Reply"), () => startReply(m)) : null,
+      mine && !m.plain && !m.locked && !attachment(m.text) && canWrite(chat) ? item(withSym("✎", "Edit"), () => startEditing(m)) : null,
+      chat.type === "group" && may(chat, "pin") ? item(withSym("⚑", pinned ? "Unpin" : "Pin"), () => setPin(m.id, !pinned)) : null,
+      !m.locked && (attachment(m.text) || { caption: m.text }).caption ? item(withSym("⎘", "Copy text"), async () => {
         await navigator.clipboard.writeText(plain((attachment(m.text) || { caption: m.text }).caption));
         toast("Copied");
       }) : null,
-      device.can_send && (mine || (chat.type !== "dm" && may(chat, "delete"))) ? item("Delete", async () => {
+      device.can_send && (mine || (chat.type !== "dm" && may(chat, "delete"))) ? item(withSym("⌫", "Delete"), async () => {
         if (!confirm("Delete this message for everyone?")) return;
         await rpc("delete_message", { p_message: m.id });
         await syncMessages([m.id]);
@@ -774,7 +891,9 @@
         }, named(m.sender_name || "Deleted user", m.sender_id), titleChip(m.sender_title, m.sender_color)) : null,
         m.reply_to ? h("button", { type: "button", class: "quote", onclick: () => jumpTo(m.reply_to) },
           m.reply ? [h("strong", {}, m.reply.sender_name || "Message"), h("span", {}, preview(m.reply))] : h("span", {}, "Deleted message")) : null,
-        h("div", { class: m.locked ? "text locked" : "text" }, m.locked || content(m.text, true)),
+        (chat.type === "dm" && m.plain && !m.locked && window.TelteGifts.parse(m.text))
+          ? window.TelteGifts.bubble(window.TelteGifts.parse(m.text))
+          : h("div", { class: m.locked ? "text locked" : "text" }, m.locked || content(m.text, true)),
         m.reactions.length ? h("div", { class: "reactions" }, m.reactions.map((r) => h("button", {
           type: "button", class: "reaction" + (r.mine ? " on" : ""), disabled: !device.can_send, onclick: () => react(m.id, r.emoji).catch(fail),
         }, r.emoji + " " + r.count))) : null,
@@ -841,7 +960,7 @@
     const slow = chat.type === "group" && chat.role === "member" && chat.slow_seconds;
     els.input.placeholder = blocked || (chat.type === "bot" ? "Message to the bot" : slow ? "Message · slow mode " + duration(chat.slow_seconds) : "Message");
     els.input.maxLength = 4000;
-    els.emoji.hidden = !(mine.premium && mine.emoji.length && !blocked);
+    els.emoji.hidden = !(mine.premium && (mine.emoji.length || (mine.shared || []).length) && !blocked);
     renderHint();
   }
 
@@ -1014,16 +1133,28 @@
     const chatId = current.id;
     const emoji = field("Emoji (optional)", { name: "e", maxlength: "16", value: (topic && topic.emoji) || "", placeholder: "Pick below or type one" });
     const input = emoji.querySelector("input");
+    const hadPicture = !!(topic && topicPics.has(topic.id));
+    let custom;   // undefined: unchanged, null: remove the picture emoji, an id: use this picture emoji
+    const note = h("small", {}, hadPicture ? "This topic has a picture emoji. Pick another one or a plain emoji to replace it." : "");
+    input.addEventListener("input", () => { if (input.value) { custom = null; note.textContent = ""; } });
     const picker = h("div", { class: "emoji-grid" },
-      h("button", { type: "button", "aria-label": "No emoji", onclick: () => { input.value = ""; } }, "#"),
-      EMOJIS.map((x) => h("button", { type: "button", onclick: () => { input.value = x; } }, x)));
+      h("button", { type: "button", "aria-label": "No emoji", onclick: () => { input.value = ""; custom = null; note.textContent = ""; } }, "#"),
+      EMOJIS.map((x) => h("button", { type: "button", onclick: () => { input.value = x; custom = null; note.textContent = ""; } }, x)));
+    // Premium people can also use their own emoji and the shared packs as the topic emoji.
+    const pictures = mine.premium ? [...mine.emoji, ...(mine.shared || [])] : [];
+    const picturePicker = pictures.length ? h("div", { class: "emoji-grid" }, pictures.map((e) => h("button", {
+      type: "button", title: ":" + e.name + ":", "aria-label": "Picture emoji " + e.name,
+      onclick: () => { custom = e.id; input.value = ""; note.textContent = "Picture emoji: :" + e.name + ":"; },
+    }, h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name })))) : null;
     const d = modal(topic ? "Edit topic" : "New topic", form([
       field("Topic name", { name: "n", required: true, maxlength: "40", value: topic ? topic.name : "" }), emoji, picker,
+      picturePicker ? h("small", {}, "Premium picture emoji") : null, picturePicker, note,
       check("Only admins can write here (good for rules and news)", "lock", !!(topic && topic.post_admins)),
     ], topic ? "Save" : "Create", async (v) => {
       let id = topic && topic.id;
-      if (topic) await rpc("update_topic", { p_topic: id, p_name: v.n, p_emoji: v.e });
-      else id = await rpc("create_topic", { p_chat: chatId, p_name: v.n, p_emoji: v.e });
+      if (topic) await rpc("update_topic", { p_topic: id, p_name: v.n, p_emoji: custom ? "" : v.e });
+      else id = await rpc("create_topic", { p_chat: chatId, p_name: v.n, p_emoji: custom ? "" : v.e });
+      if (custom || (custom === null && hadPicture)) await rpc("set_topic_emoji", { p_topic: id, p_custom: custom });
       if (v.lock !== !!(topic && topic.post_admins)) await rpc("set_topic_rules", { p_topic: id, p_post_admins: v.lock });
       d.close();
       await refreshChats();
@@ -1067,14 +1198,14 @@
   async function personCard(userId) {
     const [p, label] = await Promise.all([rpc("get_profile", { p_user: userId }), rpc("get_label", { p_user: userId })]);
     const row = (label, value) => value ? h("p", { class: "info" }, h("small", {}, label), value) : null;
-    const d = modal("Profile", profileHead(userId, p, named(p.nickname, userId), p.online ? "online" : "offline"),
+    const d = modal(userId === me.id ? "My profile, as others see it" : "Profile", profileHead(userId, p, named(p.nickname, userId), p.online ? "online" : "offline"),
       row("Username", "@" + p.username), row("ID", String(p.public_id)), row("About", p.bio),
       p.links.length ? h("p", { class: "info" }, h("small", {}, "Links"), p.links.map((l) =>
         /^https?:\/\//i.test(l) ? h("a", { href: l, target: "_blank", rel: "noopener noreferrer nofollow" }, l) : null)) : null,
       labelNote(label),
       p.public_key && userId !== me.id ? row("Safety code", await C.fingerprint(p.public_key)) : null,
-      userId !== me.id && device.can_send ? button("Send message", async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null,
-      userId !== me.id && isStaff() ? button("Manage user", () => window.TelteSupport.userCard(p.username), "wide") : null,
+      userId !== me.id && device.can_send ? button(withSym("✉", "Send message"), async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null,
+      userId !== me.id && isStaff() ? button(withSym("⚙", "Manage user"), () => window.TelteSupport.userCard(p.username), "wide") : null,
       window.TelteGifts.profileSection(p.username, userId === me.id));
   }
   const isStaff = () => { const role = badges.get(me.id) || {}; return !!(role.owner || role.admin) && device.can_manage; };
@@ -1146,16 +1277,22 @@
     const type = group ? (chat.handle ? "Public group · @" + chat.handle : "Private group · joined by invitation") : "Channel · @" + chat.handle;
     d.body.append(...[
       h("div", { class: "cover wall-" + chat.wallpaper }, avatar(chatFace(chat), "big")),
-      h("div", { class: "profile-head" }, h("h3", {}, chat.name), h("small", {}, type),
+      h("div", { class: "profile-head" }, h("h3", { class: "name" }, h("span", { class: "name-text" }, chat.name), chatMark(chat.id)), h("small", {}, type),
         chat.slow_seconds ? h("small", {}, "Slow mode: " + duration(chat.slow_seconds)) : null,
         chat.post_admins ? h("small", {}, "Only admins can write") : null),
       chat.about ? h("p", { class: "info" }, h("small", {}, "Description"), chat.about) : null,
       !group ? h("small", {}, "Channel posts are not end-to-end encrypted.") : null,
+      isStaff() ? button(withSym("✓", verifiedChats.has(chat.id) ? "Remove checkmark" : "Give checkmark"), async () => {
+        await rpc("set_chat_verified", { p_chat: chat.id, p_on: !verifiedChats.has(chat.id) });
+        await refreshVerified(true);
+        toast(verifiedChats.has(chat.id) ? "Checkmark given" : "Checkmark removed");
+        d.close(); await chatInfo();
+      }, "wide") : null,
       may(chat, "info") ? chatLookSettings(chat, reload) : null,
       may(chat, "handle") ? handleSettings(chat, reload) : null,
       group && may(chat, "remove") ? rulesSettings(chat, reload) : null,
       group && may(chat, "add") ? inviteSettings(chat) : null,
-      group && may(chat, "add") ? button("Add people from my chats", () => contactPicker(chat, reload), "wide") : null,
+      group && may(chat, "add") ? button(withSym("＋", "Add people from my chats"), () => contactPicker(chat, reload), "wide") : null,
       group && may(chat, "add") ? form([field("Add member by username", { name: "u", required: true, placeholder: "@username" })], "Add", async (v) => {
         await rpc("add_member", { p_chat: chat.id, p_username: v.u });
         await reload();
@@ -1167,7 +1304,7 @@
       }, "wide") : null,
       group || chat.role !== "member" ? h("h3", {}, (group ? "Members" : "Subscribers") + " · " + members.length) : null,
       ...rows,
-      device.can_send ? button("Leave " + chat.type, async () => {
+      device.can_send ? button(withSym("⇥", "Leave " + chat.type), async () => {
         if (!confirm("Leave " + chat.name + "?")) return;
         await rpc("leave_chat", { p_chat: chat.id });
         d.close();
@@ -1248,7 +1385,7 @@
       const link = h("input", { type: "text", class: "invite", readonly: true, "aria-label": "Invite link", value: location.origin + "/#join=" + code });
       area.replaceChildren(link,
         h("div", { class: "row" },
-          button("Copy link", async () => { await navigator.clipboard.writeText(link.value); toast("Copied"); }, "primary"),
+          button(withSym("⎘", "Copy link"), async () => { await navigator.clipboard.writeText(link.value); toast("Copied"); }, "primary"),
           button("New link", async () => { if (confirm("The old link will stop working. Continue?")) await run("reset"); }),
           button("Turn off", () => run("off"), "danger")));
     };
@@ -1578,7 +1715,8 @@
 
   async function refreshStyle() {
     mine = await rpc("get_style");
-    for (const e of mine.emoji) emojiCache.set(e.id, e.path);
+    mine.shared = mine.premium ? await rpc("get_shared_emoji").catch(() => []) : [];   // packs from the admins, for Premium people
+    for (const e of [...mine.emoji, ...mine.shared]) emojiCache.set(e.id, e.path);
     applyTheme(mine.premium && mine.style && mine.style.theme);
     renderComposerState();
   }
@@ -1746,10 +1884,15 @@
   }
 
   function emojiPicker() {
-    const d = modal("My emoji", h("div", { class: "emoji-grid" }, mine.emoji.map((e) => h("button", {
+    const put = (e) => h("button", {
       type: "button", title: ":" + e.name + ":", "aria-label": "Insert " + e.name,
       onclick: () => { d.close(); els.input.setRangeText(":" + e.name + ":", els.input.selectionStart, els.input.selectionEnd, "end"); els.input.focus(); },
-    }, h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name })))));
+    }, h("img", { class: "custom-emoji", src: fileUrl("premium", e.path), alt: e.name }));
+    const packs = new Map();
+    for (const e of mine.shared || []) packs.set(e.pack, [...(packs.get(e.pack) || []), e]);
+    const d = modal("Emoji",
+      mine.emoji.length ? h("small", {}, "My emoji") : null, mine.emoji.length ? h("div", { class: "emoji-grid" }, mine.emoji.map(put)) : null,
+      ...[...packs].flatMap(([name, list]) => [h("small", {}, name), h("div", { class: "emoji-grid" }, list.map(put))]));
   }
 
   async function walletScreen() {
@@ -1789,6 +1932,13 @@
     if (!role.owner && !role.admin) return toast("Admins only", "error");
     const d = modal("Admin panel");
     const reload = async () => { d.close(); await adminPanel(); };
+    const sharedList = await rpc("get_shared_emoji").catch(() => []);
+    const packFile = fileInput("Picture (PNG, JPEG, WebP, or a GIF up to 256 KB)", "image/png,image/jpeg,image/webp,image/gif");
+    const checkForm = (label, on) => form([field("Public username of the group or channel", { name: "u", required: true, placeholder: "@username" })], label, async (v) => {
+      const name = await rpc("set_chat_verified_handle", { p_handle: v.u, p_on: on });
+      await refreshVerified(true);
+      toast((on ? "Checkmark given to " : "Checkmark removed from ") + name);
+    });
     const action = (title, fn, label, value) => form([field("Username", { name: "u", required: true, placeholder: "@username" })], label,
       async (v) => {
         await rpc(fn, { p_username: v.u, p_value: value });
@@ -1803,7 +1953,25 @@
       role.owner ? section("Senior admin",
         h("p", {}, "A senior admin sees the public side of an account (profile, device names, public groups and channels), fixes names, removes pictures and signs devices out. Never private chats. Every action is logged and the person is told."),
         action("Senior admin set", "set_senior", "Make senior admin", true), action("Senior admin removed", "set_senior", "Remove senior role", false)) : null,
-      role.owner ? button("Gifts", () => window.TelteGifts.editor(), "wide") : null,
+      section("Checkmark for a group or channel",
+        h("p", {}, "For public ones by username. For a private group open its info and press the button there."),
+        checkForm("Give checkmark", true), checkForm("Remove checkmark", false)),
+      section("Shared emoji packs",
+        h("p", {}, "Every Premium person can use these on top of their own pack: type :name: or press ☺. Names are unique, a pack holds up to 60."),
+        ...sharedList.map((e) => h("div", { class: "member" }, h("img", { class: "custom-emoji big", src: fileUrl("premium", e.path), alt: "" }),
+          h("span", { class: "grow" }, e.pack + " · :" + e.name + ":"), button("Delete", async () => {
+            await rpc("delete_shared_emoji", { p_id: e.id });
+            toast("Removed");
+            await reload();
+          }, "danger"))),
+        form([field("Pack name", { name: "p", required: true, maxlength: "30", placeholder: "Memes" }),
+          field("Emoji name (a-z, 0-9, _)", { name: "n", required: true, pattern: "[A-Za-z0-9_]{2,20}" }), packFile.el], "Add to pack", async (v) => {
+          const path = await premiumUpload(packFile.input.files[0], { maxWidth: 128, maxHeight: 128, gifLimit: 256 * 1024 });
+          try { await rpc("add_shared_emoji", { p_pack: v.p, p_name: v.n, p_path: path }); } catch (e) { await dropFile(path); throw e; }
+          toast("Added");
+          await reload();
+        })),
+      role.owner ? button(withSym("❖", "Gifts"), () => window.TelteGifts.editor(), "wide") : null,
       role.owner ? section("Manage Premium",
         form([
           field("Username", { name: "u", required: true, placeholder: "@username" }),
@@ -1835,12 +2003,13 @@
     const d = modal("Menu");
     const item = (label, fn) => button(label, async () => { d.close(); await fn(); }, "wide");
     const role = badges.get(me.id) || {};
-    if ((role.owner || role.admin) && device.can_manage) d.body.append(item("Admin panel", adminPanel));
+    if ((role.owner || role.admin) && device.can_manage) d.body.append(item(withSym("⚙", "Admin panel"), adminPanel));
     d.body.append(
-      item("Premium", () => premiumScreen()), item("Profile", profileSettings), item("Clusters", walletScreen), item("Gifts", myGifts), item("My bots", () => window.TelteBots.myBots(botContext())), item("Devices", devicesSettings), item("Security", securitySettings),
-      item("Notifications", notificationSettings),
-      h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, "Support"),
-      button("Sign out", window.TelteAuth.signOut, "danger wide"));
+      item(withSym("★", "Premium"), () => premiumScreen()), item(withSym("☻", "Profile"), profileSettings), item(withSym("◈", "Clusters"), walletScreen),
+      item(withSym("❖", "Gifts"), myGifts), item(withSym("⌘", "My bots"), () => window.TelteBots.myBots(botContext())),
+      item(withSym("▣", "Devices"), devicesSettings), item(withSym("⚿", "Security"), securitySettings), item(withSym("♪", "Notifications"), notificationSettings),
+      h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, withSym("?", "Support")),
+      button(withSym("⇥", "Sign out"), window.TelteAuth.signOut, "danger wide"));
   }
 
   // ---------- start ----------
@@ -1856,7 +2025,7 @@
     });
     const send = h("button", { type: "submit", class: "btn primary send", "aria-label": "Send" }, "➤");
     const emoji = h("button", { type: "button", class: "icon-btn", "aria-label": "My emoji", hidden: true, onclick: emojiPicker }, "☺");
-    const clip = h("button", { type: "button", class: "icon-btn attach", "aria-label": "Attach a file", onclick: () => attach().catch(fail) }, "📎");
+    const clip = h("button", { type: "button", class: "icon-btn attach", "aria-label": "Attach a file", onclick: () => attach().catch(fail) }, sym("⇪"));
     let sending = false;
     const composer = h("form", {
       class: "composer",
@@ -1899,6 +2068,7 @@
         h("header", { class: "bar" },
           h("button", { type: "button", class: "icon-btn", "aria-label": "Menu", onclick: menu }, "☰"),
           h("img", { src: "icon-64.png", alt: "", width: 30, height: 30 }), h("strong", { class: "grow" }, "TelteMedia"),
+          h("button", { type: "button", class: "icon-btn", "aria-label": "View my profile", title: "See your profile as others see it", onclick: () => personCard(me.id).catch(fail) }, sym("☻")),
           h("button", { type: "button", class: "icon-btn", "aria-label": "New chat", onclick: newChat }, "+")),
         h("div", { class: "search-box" }, search),
         els.list),
@@ -1958,6 +2128,7 @@
         await deviceChanged();
         await refreshBadges();
         await refreshStyle();
+        await refreshVerified();
         await refreshNotices();
         await refreshChats();
         if (current) {
@@ -1975,6 +2146,7 @@
     beat();
     await refreshBadges().catch(console.warn);
     await refreshStyle().catch(console.warn);
+    await refreshVerified().catch(console.warn);
     await refreshChats().catch(fail);
     addEventListener("hashchange", () => { if (takeInvite()) checkInvite().catch(fail); else openLinked(); });
     await checkInvite().catch(fail);

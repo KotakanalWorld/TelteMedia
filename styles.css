@@ -306,3 +306,24 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .gifts-section { display: flex; flex-direction: column; gap: 10px; }
 .packs { display: flex; flex-direction: column; gap: 8px; }
 .balance-line { text-align: center; color: var(--muted); }
+
+/* ---- update 12 ---- */
+.sym { display: inline-block; width: 1.35em; margin-right: 6px; text-align: center; font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "Noto Sans Symbols", "DejaVu Sans", system-ui, sans-serif; font-weight: 400; opacity: .9; }
+.icon-btn .sym { margin: 0; width: auto; }
+.topic-wrap { display: inline-flex; align-items: center; gap: 2px; }
+.topic-edit { background: transparent; border: 0; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 8px; font-size: 14px; }
+.topic-edit:hover, .topic-edit:focus-visible { background: var(--raised); color: var(--text); }
+.topic .custom-emoji { width: 1.2em; height: 1.2em; vertical-align: -0.2em; object-fit: contain; }
+.name .verified, .name .icon-verified { vertical-align: middle; }
+/* private chat backgrounds, only on this device */
+.messages.local-image { background-image: linear-gradient(rgba(8, 10, 20, .42), rgba(8, 10, 20, .42)), var(--bg-image); background-size: cover; background-position: center; background-repeat: no-repeat; }
+.messages.local-gradient { background-image: linear-gradient(rgba(8, 10, 20, .30), rgba(8, 10, 20, .30)), linear-gradient(135deg, var(--bg-a), var(--bg-b), var(--bg-c)); background-size: auto, 100% 100%; }
+.messages.local-gradient.local-moving { background-size: auto, 400% 400%; animation: bg-flow 18s ease-in-out infinite; }
+@keyframes bg-flow { 0% { background-position: 0 0, 0% 50%; } 50% { background-position: 0 0, 100% 50%; } 100% { background-position: 0 0, 0% 50%; } }
+@media (prefers-reduced-motion: reduce) { .messages.local-gradient.local-moving { animation: none; } }
+.swatch { display: flex; flex-direction: column; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); }
+.swatch input[type=color] { width: 56px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: transparent; cursor: pointer; }
+/* a gift sent in a private chat */
+.gift-message { display: flex; flex-direction: column; gap: 4px; align-items: center; width: min(220px, 100%); }
+.gift-message .gift { width: 100%; }
+.gift-for { color: var(--muted); }

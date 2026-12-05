@@ -237,5 +237,24 @@
       button("OK", async () => { await rpc("dismiss_notices", { p_upto: last }); d.close(); }, "primary wide"));
   }
 
-  window.TelteGifts = { profileSection, shop, editor, packs, notices, goStars };
+  // A gift that was sent in a chat: the server writes the message, the card shows what it holds.
+  const GIFT_MARK = "\u27E6gift\u27E7";
+  function parse(text) {
+    if (typeof text !== "string" || !text.startsWith(GIFT_MARK)) return null;
+    try {
+      const g = JSON.parse(text.slice(GIFT_MARK.length));
+      if (typeof g.name !== "string" || typeof g.image !== "string" || !/^[0-9a-f-]{36}\/[\w.-]{1,120}$/.test(g.image)) return null;
+      return g;
+    } catch { return null; }
+  }
+  function bubble(g) {
+    const back = /^#[0-9a-fA-F]{6}$/.test(g.backdrop || "") ? g.backdrop : null;
+    return h("div", { class: "gift-message" },
+      card({ image: g.image, name: g.name, kind: g.kind === "limited" ? "limited" : "regular", serial: g.serial, total: g.total,
+        upgraded: !!g.look, look: g.look, backdrop: back },
+        h("small", { class: "gift-price" }, "Value: " + Number(g.price || 0) + " clusters")),
+      h("small", { class: "gift-for" }, "Gift for @" + String(g.to || "").slice(0, 32)));
+  }
+
+  window.TelteGifts = { profileSection, shop, editor, packs, notices, goStars, parse, bubble };
 })();
