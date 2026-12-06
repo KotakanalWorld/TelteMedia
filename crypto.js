@@ -114,6 +114,15 @@
     return subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
   }
 
+  // Wraps an old chat key (which I can open) for somebody who joined the group later.
+  async function rewrapChatKey(myPrivate, wrapperPublic, wrapped, chatId, epoch, myId, target) {
+    const mine = await sharedKey(myPrivate, wrapperPublic, "telte-chat|" + chatId);
+    const s = unpack(wrapped);
+    const raw = await open(mine, s.iv, s.data, keyAad(chatId, epoch, myId));
+    const kek = await sharedKey(myPrivate, target.public_key, "telte-chat|" + chatId);
+    return pack(await seal(kek, raw, keyAad(chatId, epoch, target.user_id)));
+  }
+
   // The extra data ties a ciphertext to its chat, topic, sender and key version, so it cannot be moved elsewhere.
   const messageAad = (m) => ["msg", m.chatId, m.topicId || "", m.senderId, m.epoch].join("|");
   async function encryptMessage(key, text, meta) {
@@ -141,6 +150,6 @@
 
   global.TelteCrypto = {
     random, b64, unb64, sha256hex, newPair, exportPublic, createIdentity, openBackup, wrapForDevice, unwrapOnDevice,
-    wrapChatKeys, unwrapChatKey, encryptMessage, decryptMessage, fingerprint, encryptFile, decryptFile,
+    wrapChatKeys, unwrapChatKey, rewrapChatKey, encryptMessage, decryptMessage, fingerprint, encryptFile, decryptFile,
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -271,6 +271,50 @@
     await rpc("rotate_chat_key", { p_chat: chatId, p_epoch: epoch, p_wrapper_public: me.public_key, p_keys: keys });
   }
 
+
+  // People who joined a group later get the old keys from the members who have them, so they can read what was written
+  // before them, unless an owner or admin hid the history. Only a member who holds those keys can pass them on.
+  const sharedAt = new Map();
+  async function shareHistory(chatId) {
+    const chat = chatById(chatId);
+    if (!chat || chat.type !== "group") return;
+    if (Date.now() - (sharedAt.get(chatId) || 0) < 20000) return;
+    sharedAt.set(chatId, Date.now());
+    const todo = await rpc("keys_to_grant", { p_chat: chatId });
+    if (!todo.length) return;
+    const mine = new Map((await rpc("get_chat_keys", { p_chat: chatId })).map((r) => [r.epoch, r]));
+    for (const t of todo) {
+      const keys = [];
+      for (const epoch of t.epochs) {
+        const r = mine.get(epoch);
+        if (!r) continue;
+        try { keys.push({ epoch, wrapped: await C.rewrapChatKey(local.identity, r.wrapper_public, r.wrapped, chatId, epoch, me.id, t) }); }
+        catch (e) { console.warn("Cannot pass on a chat key", epoch, e); }
+      }
+      if (keys.length) await rpc("grant_keys", { p_chat: chatId, p_user: t.user_id, p_public: t.public_key, p_keys: keys });
+    }
+  }
+
+  // Phones: the keyboard covers part of the page. The app is made exactly as tall as the visible part,
+  // and when the end of the chat was in view it stays in view while the keyboard opens and closes.
+  function watchKeyboard() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let stuck = true;
+    els.messages.addEventListener("scroll", () => { stuck = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 80; }, { passive: true });
+    const fit = () => {
+      document.documentElement.style.setProperty("--vvh", Math.round(vv.height) + "px");
+      if (vv.offsetTop > 0) window.scrollTo(0, 0);       // the page itself must not slide up
+      if (stuck) {
+        const down = () => { els.messages.scrollTop = els.messages.scrollHeight; };
+        down(); requestAnimationFrame(down); setTimeout(down, 120); setTimeout(down, 320);
+      }
+    };
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    fit();
+  }
+
   // Sends a new message, or replaces the text of an existing one when extra.edit is set.
   async function sendText(chatId, topicId, text, extra) {
     const { reply, edit, file } = extra || {};
@@ -906,7 +950,13 @@
       bubble.message = m;
       nodes.push(bubble);
     }
-    if (!current.messages.length) nodes.push(h("p", { class: "empty" }, current.loaded ? "No messages yet." : "Loading…"));
+    // A message that is being sent is shown at once, and replaced by the real one when the server has it.
+    const waiting = (current.pending || []).filter((p) => !p.done);
+    for (const p of waiting) {
+      nodes.push(h("div", { class: "bubble mine sending", "data-pending": "1" },
+        h("div", { class: "text" }, content(p.text, true)), h("div", { class: "meta" }, h("span", {}, "Sending…"))));
+    }
+    if (!current.messages.length && !waiting.length) nodes.push(h("p", { class: "empty" }, current.loaded ? "No messages yet." : "Loading…"));
     if (!current.messages.length && current.loaded && chat.type === "bot" && device.can_send) {
       nodes.push(button("Start", async () => {
         await sendText(current.id, null, "/start", {});
@@ -1076,6 +1126,7 @@
     els.input.value = drafts.get(id + ":" + topic) || "";
     renderList(); renderHeader(); renderComposerState(); renderContext(); renderMessages();
     await Promise.all([refreshMessages(true), refreshMembers().catch(fail), refreshPins().catch(fail)]);
+    shareHistory(id).catch(console.warn);
   }
 
   function closeChat() {
@@ -1188,7 +1239,8 @@
   function profileHead(userId, person, name, note) {
     const back = banner(userId);
     return h("div", { class: "profile-top" + (back ? " has-banner" : "") }, back,
-      h("div", { class: "profile-head" }, avatar(person, "big"), h("h3", { class: "name" }, name), h("small", {}, note)));
+      h("div", { class: "profile-head" }, avatar(person, "big"), h("h3", { class: "name" }, name), h("small", {}, note)),
+      window.TelteGifts.pinLayer(userId));
   }
 
   // A label that the TelteMedia team put on an account.
@@ -1354,7 +1406,7 @@
     return section(group ? "Group type and username" : "Channel username",
       h("p", {}, !group ? "People find and join the channel by this username." : chat.handle
         ? "Anyone can find and join this group. Clear the username to make it private."
-        : "Set a username to make this group public. New members cannot read messages sent before they joined."),
+        : "Set a username to make this group public."),
       form([field(group ? "Group username (empty = private)" : "Username", { name: "h", required: !group, pattern: "@?[A-Za-z][A-Za-z0-9_]{3,31}", value: chat.handle || "", placeholder: "@name" })],
         "Save username", async (v) => {
           if (group && chat.handle && !v.h.trim() && !confirm("Make this group private?")) return;
@@ -1367,11 +1419,17 @@
   function rulesSettings(chat, reload) {
     const slow = h("select", { name: "slow" }, SLOW.map((n) => h("option", { value: String(n) }, n ? "One message every " + duration(n) : "Off")));
     slow.value = String(chat.slow_seconds);
+    // New members see the earlier messages unless this is turned on (it is off by default).
+    const hide = check("Hide earlier messages from new members", "hide", false);
+    rpc("chat_history_hidden", { p_chat: chat.id }).then((on) => { hide.querySelector("input").checked = !!on; }).catch(console.warn);
     return section("Chat rules", form([
       check("Only admins can write", "admins", chat.post_admins),
       h("label", { class: "field" }, h("span", {}, "Slow mode for members"), slow),
+      hide,
+      h("small", {}, "When it is off, people who join later can read the whole chat and the pinned messages. When it is on, they see only what is written after they join."),
     ], "Save rules", async (v) => {
       await rpc("set_group_rules", { p_chat: chat.id, p_post_admins: v.admins, p_slow: Number(v.slow) });
+      await rpc("set_chat_history", { p_chat: chat.id, p_hide: !!v.hide });
       toast("Saved");
       await reload();
     }));
@@ -1900,7 +1958,7 @@
     const w = await rpc("get_wallet");
     const d = modal("Clusters");
     const reload = async () => { d.close(); await walletScreen(); };
-    const kinds = { pack: "Bought clusters", pack_refund: "Refund", gift_buy: "Gift", gift_sell: "Gift sold", gift_upgrade: "Gift upgrade" };
+    const kinds = { pack: "Bought clusters", pack_refund: "Refund", gift_buy: "Gift", gift_sell: "Gift sold", gift_upgrade: "Gift upgrade", market_buy: "Gift market" };
     d.body.append(...[
       h("div", { class: "balance" }, h("img", { class: "cluster-logo", src: "cluster.svg", alt: "" }), h("strong", {}, w.balance), h("small", {}, "clusters")),
       device.can_send ? await window.TelteGifts.packs() : h("p", {}, "This device is read-only: buy clusters from another device."),
@@ -1920,6 +1978,44 @@
           : (kinds[t.kind] || t.kind) + (t.note && t.kind.startsWith("gift") ? ": " + t.note : "")) + " · " + day(t.created_at)),
         h("strong", { class: t.incoming ? "plus" : "" }, (t.incoming ? "+" : "−") + t.amount))) : [h("p", { class: "empty" }, "No operations yet.")]),
     ].filter(Boolean));
+  }
+
+
+  // Colour of the app on this device. It is kept only here, and never touches what the owners of groups and channels set.
+  function appearanceSettings() {
+    const T = window.UI.theme;
+    let cur = T.load();
+    const d = modal("Appearance");
+    const tonePreview = { midnight: "#1a2135", graphite: "#202228", violet: "#211b36", forest: "#192a21", wine: "#2a1a1e" };
+    const mark = (box, on) => { for (const b of box.children) b.setAttribute("aria-pressed", String(on(b))); };
+    const toneBox = h("div", { class: "swatches" }, Object.keys(T.TONES).map((name) => h("button", {
+      type: "button", class: "swatch", title: name, "aria-label": "Tone: " + name, "data-k": name, style: "background:" + tonePreview[name],
+      "aria-pressed": String(cur.tone === name),
+      onclick: () => { cur = { ...cur, tone: name }; T.save(cur); mark(toneBox, (b) => b.dataset.k === name); },
+    })));
+    const accentBox = h("div", { class: "swatches" }, T.ACCENTS.map(([name, main, deep]) => h("button", {
+      type: "button", class: "swatch", title: name, "aria-label": "Colour: " + name, "data-k": name, style: "background:" + (main || "#1f5bff"),
+      "aria-pressed": String(main ? cur.accent === main : !cur.accent),
+      onclick: () => { cur = { ...cur, accent: main, deep }; T.save(cur); mark(accentBox, (b) => b.dataset.k === name); custom.input.value = main || "#1f5bff"; },
+    })));
+    const custom = { input: h("input", { type: "color", value: cur.accent || "#1f5bff", "aria-label": "Your own colour" }) };
+    d.body.append(
+      h("p", {}, "Only on this device. Colours and wallpapers chosen by the owners of groups and channels stay as they set them."),
+      h("div", { class: "field" }, h("span", {}, "Background tone"), toneBox),
+      h("div", { class: "field" }, h("span", {}, "Buttons and highlights"), accentBox),
+      h("label", { class: "field" }, h("span", {}, "Or your own colour"), custom.input),
+      button("Use my colour", () => {
+        cur = { ...cur, accent: custom.input.value, deep: T.darken(custom.input.value, 0.42) };
+        T.save(cur);
+        mark(accentBox, () => false);
+        toast("Saved");
+      }, "wide"),
+      button("Back to the standard look", () => {
+        cur = { tone: "midnight", accent: null, deep: null };
+        T.save(cur);
+        mark(toneBox, (b) => b.dataset.k === "midnight"); mark(accentBox, (b) => b.dataset.k === "blue");
+        custom.input.value = "#1f5bff";
+      }, "wide"));
   }
 
   async function myGifts() {
@@ -2007,7 +2103,7 @@
     d.body.append(
       item(withSym("★", "Premium"), () => premiumScreen()), item(withSym("☻", "Profile"), profileSettings), item(withSym("◈", "Clusters"), walletScreen),
       item(withSym("❖", "Gifts"), myGifts), item(withSym("⌘", "My bots"), () => window.TelteBots.myBots(botContext())),
-      item(withSym("▣", "Devices"), devicesSettings), item(withSym("⚿", "Security"), securitySettings), item(withSym("♪", "Notifications"), notificationSettings),
+      item(withSym("◐", "Appearance"), appearanceSettings), item(withSym("▣", "Devices"), devicesSettings), item(withSym("⚿", "Security"), securitySettings), item(withSym("♪", "Notifications"), notificationSettings),
       h("a", { class: "btn wide", href: cfg.supportUrl, target: "_blank", rel: "noopener noreferrer" }, withSym("?", "Support")),
       button(withSym("⇥", "Sign out"), window.TelteAuth.signOut, "danger wide"));
   }
@@ -2040,11 +2136,13 @@
         view.reply = view.edit = null;
         renderContext();
         renderHint();
+        const wait = edit ? null : { text: withTokens(text) };
+        if (wait) { (view.pending = view.pending || []).push(wait); if (current === view) renderMessages(true); }
         try {
           await sendText(id, topicId, withTokens(text), { reply: reply && reply.id, edit: edit && edit.id });
-          await refreshChats();
+          refreshChats().catch(console.warn);      // the list is refreshed alongside, the message does not wait for it
           if (edit) await syncMessages([edit.id]);
-          else await refreshMessages(true);
+          else { wait.done = true; await refreshMessages(true); }
         } catch (err) {
           if (current === view) {
             if (edit) { view.draft = input.value; input.value = text; view.edit = edit; }
@@ -2052,9 +2150,15 @@
             renderContext();
           }
           fail(err);
-        } finally { sending = false; }
+        } finally {
+          sending = false;
+          if (wait) { view.pending = (view.pending || []).filter((p) => p !== wait); if (current === view) renderMessages(); }
+        }
       },
     }, clip, emoji, input, send);
+    // Tapping Send must not take the focus from the text field: the keyboard would close and the chat would jump.
+    send.addEventListener("pointerdown", (e) => e.preventDefault());
+    send.addEventListener("mousedown", (e) => e.preventDefault());
 
     const search = h("input", { type: "search", class: "search", placeholder: "Search chats, groups, people", "aria-label": "Search", maxlength: "40", autocomplete: "off", oninput: onSearch });
     els = { input, send, emoji, attach: clip, search, list: h("nav", { class: "chat-list" }), header: h("header", { class: "bar" }),
@@ -2134,12 +2238,14 @@
         if (current) {
           await refreshMessages(); await refreshMembers(); await refreshPins();
           if (current) await syncMessages(current.messages.map((m) => m.id));
+          if (current) shareHistory(current.id).catch(console.warn);
         }
       } catch (e) {
         if (/not approved|Two-factor/.test(e.message)) return window.TelteAuth.signOut();
         console.warn(e);
       }
     };
+    watchKeyboard();
     setInterval(beat, 30000);
     setInterval(poll, 30000);
     document.addEventListener("visibilitychange", () => { beat(); poll(); });

@@ -2,7 +2,7 @@
 // The buttons here are only convenience: every right is checked again in the database.
 (function () {
   "use strict";
-  const { h, toast, fail, rpc, field, check, form, button, modal, avatar } = window.UI;
+  const { h, toast, fail, rpc, field, check, form, button, modal, avatar, sb } = window.UI;
 
   const when = (iso) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const select = (label, name, options, value) => h("label", { class: "field" }, h("span", {}, label),
@@ -20,6 +20,7 @@
     const reload = async () => { d.close(); await userCard(u.username); };
     const act = async (fn, args, done) => { await rpc(fn, { p_username: u.username, ...args }); toast(done); await reload(); };
     const reason = () => field("Reason (the user sees it)", { name: "reason", required: true, minlength: "3", maxlength: "300" });
+    const picturePick = h("label", { class: "field" }, h("span", {}, "New picture"), h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" }));
     const parts = [
       h("div", { class: "profile-head" }, avatar(u, "big"), h("h3", {}, u.nickname), h("small", {}, u.role)),
       info("ID", String(u.public_id)), info("Joined", when(u.created_at)), info("Email (owner only)", u.email),
@@ -99,6 +100,22 @@
             d.close();
             await userCard(v.uname ? v.uname.toLowerCase() : u.username);
           }),
+        form([picturePick, reason()], "Set profile picture", async (v) => {
+          const file = picturePick.querySelector("input").files[0];
+          if (!file) throw new Error("Choose a picture");
+          if (file.size > 10 * 1024 * 1024) throw new Error("Choose an image under 10 MB");
+          // Re-drawn as a small square, which also strips hidden data such as location.
+          const bitmap = await createImageBitmap(file);
+          const side = Math.min(bitmap.width, bitmap.height);
+          const canvas = h("canvas", { width: 256, height: 256 });
+          canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 256, 256);
+          const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+          const mine = await rpc("get_me");
+          const path = mine.id + "/g-" + Date.now() + ".jpg";
+          const { error } = await sb.storage.from("avatars").upload(path, blob, { contentType: "image/jpeg" });
+          if (error) throw new Error(error.message);
+          await act("senior_set_avatar", { p_path: path, p_reason: v.reason }, "Picture changed");
+        }),
         form([reason()], "Remove profile picture", async (v) => { await act("senior_clear_avatar", { p_reason: v.reason }, "Picture removed"); }),
         form([reason()], "Sign out all devices", async (v) => {
           if (!confirm("Sign out every device of @" + u.username + "? They come back with their recovery key.")) return;

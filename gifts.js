@@ -20,7 +20,20 @@
       h("strong", {}, g.name),
       tag ? h("small", { class: "gift-tag" }, tag) : null,
       g.upgraded && g.look ? h("small", {}, g.look) : null,
+      g.pinned ? h("small", { class: "gift-pin" }, "Pinned") : null,
+      g.listed && !extra ? h("small", { class: "gift-pin" }, "On the market · " + g.list_price) : null,
       extra || null);
+  }
+
+  // The pinned gift flies around inside the profile banner, bouncing off the edges like the DVD logo.
+  function pinLayer(userId) {
+    const layer = h("div", { class: "pin-layer", "aria-hidden": "true" });
+    rpc("pinned_gift", { p_user: userId }).then((g) => {
+      if (!g) return;
+      layer.parentElement && layer.parentElement.classList.add("has-pin");
+      layer.append(h("div", { class: "pin-fly" }, h("img", { src: fileUrl("gifts", g.image), alt: "" })));
+    }).catch(() => {});
+    return layer;
   }
 
   // ---------- one of my gifts ----------
@@ -28,6 +41,11 @@
     const shop = await rpc("gifts_shop");
     const d = modal(g.name, card(g));
     const done = async (text) => { toast(text); d.close(); await after(); };
+    if (g.listed) {
+      d.body.append(h("small", {}, "On the market for " + g.list_price + " clusters. Take it off to give it away, upgrade, sell or hide it."),
+        button("Take off the market", async () => { await rpc("market_unlist", { p_id: g.id }); await done("Taken off the market"); }, "wide"));
+      return;
+    }
     d.body.append(...[
       g.from ? h("small", {}, "From @" + g.from) : null,
       h("small", {}, "Received " + day(g.at)),
@@ -43,11 +61,21 @@
         await rpc("gift_send", { p_id: g.id, p_to: v.u });
         await done("Sent");
       }),
+      form([field("Price in clusters", { name: "p", type: "number", required: true, min: "1", max: "1000000" })], "Put on the market", async (v) => {
+        const p = Number(v.p);
+        if (!Number.isInteger(p) || p < 1 || p > 1000000) throw new Error("Price: from 1 to 1000000 clusters");
+        await rpc("market_list", { p_id: g.id, p_price: p });
+        await done("On the market. Other people can buy it now.");
+      }),
       g.can_sell ? button("Sell to TelteMedia for " + g.sell_value + " clusters", async () => {
         if (!confirm("Sell " + g.name + " for " + g.sell_value + " clusters? It goes back to the system.")) return;
         await rpc("gift_sell", { p_id: g.id });
         await done("Sold for " + g.sell_value + " clusters");
       }, "wide") : h("small", {}, "Gifts you received can be kept, upgraded or given away. Only the person who bought a gift can sell it."),
+      g.kind === "limited" && !g.hidden ? button(g.pinned ? "Unpin from my profile banner" : "Pin to my profile banner", async () => {
+        await rpc("gift_pin", { p_id: g.id, p_on: !g.pinned });
+        await done(g.pinned ? "Unpinned" : "Pinned. It now flies around your profile banner.");
+      }, "wide") : null,
       button(g.hidden ? "Show on my profile" : "Hide from my profile", async () => {
         await rpc("gift_hide", { p_id: g.id, p_hidden: !g.hidden });
         await done(g.hidden ? "Shown" : "Hidden");
@@ -68,8 +96,48 @@
       }) : [h("p", { class: "empty" }, isMe ? "No gifts yet. Open the shop to get one." : "No gifts yet.")]));
     };
     load().catch((e) => box.replaceChildren(h("small", {}, e.message)));
-    wrap.append(isMe ? button("Open the gift shop", () => shop(), "wide") : button("Send a gift", () => shop(username), "wide"));
+    wrap.append(isMe ? button("Open the gift shop", () => shop(), "wide") : button("Send a gift", () => shop(username), "wide"),
+      button("Gift market", () => market(), "wide"));
     return wrap;
+  }
+
+
+  // ---------- the market: people sell their gifts to each other for clusters ----------
+  async function market() {
+    const d = modal("Gift market");
+    let mine = false, sort = "new", q = "", timer = null;
+    const list = h("div", { class: "gift-grid" });
+    const balance = h("strong", {}, "…");
+    const refreshBalance = async () => { balance.textContent = String((await rpc("get_wallet")).balance); };
+    const load = async () => {
+      const rows = await rpc("market_all", { p_sort: sort, p_search: q || null, p_mine: mine });
+      list.replaceChildren(...(rows.length ? rows.map((r) => card(r.gift, h("div", { class: "gift-buy" },
+        price(r.price), h("small", {}, "from @" + r.seller),
+        r.mine
+          ? button("Take off", async () => { await rpc("market_unlist", { p_id: r.gift.id }); toast("Taken off the market"); await load(); })
+          : button("Buy", async () => {
+            if (!confirm("Buy " + r.gift.name + (r.gift.serial ? " #" + r.gift.serial : "") + " for " + r.price + " clusters?")) return;
+            await rpc("market_buy", { p_listing: r.id });
+            toast("Bought. It is on your profile now.");
+            await refreshBalance();
+            await load();
+          }, "primary")))) : [h("p", { class: "empty" }, mine ? "You have nothing on the market." : "Nothing here yet.")]));
+    };
+    const tabs = h("div", { class: "row" });
+    const tab = (label, isMine) => button(label, async () => {
+      mine = isMine;
+      for (const b of tabs.children) b.setAttribute("aria-pressed", String(b.dataset.mine === String(isMine)));
+      await load();
+    }, "", { "data-mine": String(isMine), "aria-pressed": String(isMine === mine) });
+    tabs.append(tab("All offers", false), tab("My offers", true));
+    const search = h("input", { type: "search", placeholder: "Search by gift name", maxlength: "40", "aria-label": "Search by gift name",
+      oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { q = e.target.value.trim(); load().catch(fail); }, 300); } });
+    const order = h("select", { "aria-label": "Order", onchange: (e) => { sort = e.target.value; load().catch(fail); } },
+      [["new", "Newest"], ["cheap", "Cheapest first"], ["expensive", "Most expensive first"]].map(([v, t]) => h("option", { value: v }, t)));
+    d.body.append(h("div", { class: "balance-line" }, "Your clusters: ", balance), tabs, search, order, list,
+      h("small", {}, "To sell your own gift, open it in your profile and press “Put on the market”."));
+    await refreshBalance();
+    await load();
   }
 
   // ---------- the shop ----------
@@ -256,5 +324,5 @@
       h("small", { class: "gift-for" }, "Gift for @" + String(g.to || "").slice(0, 32)));
   }
 
-  window.TelteGifts = { profileSection, shop, editor, packs, notices, goStars, parse, bubble };
+  window.TelteGifts = { profileSection, shop, editor, packs, notices, goStars, parse, bubble, pinLayer, market };
 })();
