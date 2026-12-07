@@ -584,6 +584,14 @@
     const d = modal("Chat options");
     d.body.append(
       chat.type === "dm" ? button(withSym("▨", "Chat background"), () => { d.close(); backgroundSettings(chat); }, "wide") : null,
+      chat.type === "dm" ? button(withSym("⌗", "Safety code"), async () => {
+        const other = current.members.find((x) => x.id !== me.id);
+        d.close();
+        if (!other || !other.public_key) return toast("No key to show yet", "error");
+        modal("Safety code", h("p", { class: "info" }, h("small", {}, "Your code"), await C.fingerprint(me.public_key)),
+          h("p", { class: "info" }, h("small", {}, "Code of @" + other.username), await C.fingerprint(other.public_key)),
+          h("small", {}, "Ask the other person to open the same screen. If your code and theirs match on both sides, nobody has swapped the keys."));
+      }, "wide") : null,
       button(withSym("⚑", localPins().includes(chat.id) ? "Unpin on this device" : "Pin on this device"), () => { toggleLocalPin(chat.id); d.close(); }, "wide"),
       button(withSym("♪", chat.muted ? "Turn notifications on" : "Turn notifications off"), async () => {
         await rpc("set_chat_mute", { p_chat: chat.id, p_on: !chat.muted });
@@ -1255,7 +1263,6 @@
       p.links.length ? h("p", { class: "info" }, h("small", {}, "Links"), p.links.map((l) =>
         /^https?:\/\//i.test(l) ? h("a", { href: l, target: "_blank", rel: "noopener noreferrer nofollow" }, l) : null)) : null,
       labelNote(label),
-      p.public_key && userId !== me.id ? row("Safety code", await C.fingerprint(p.public_key)) : null,
       userId !== me.id && device.can_send ? button(withSym("✉", "Send message"), async () => openNew(await rpc("create_dm", { p_username: p.username }), d), "primary wide") : null,
       userId !== me.id && isStaff() ? button(withSym("⚙", "Manage user"), () => window.TelteSupport.userCard(p.username), "wide") : null,
       window.TelteGifts.profileSection(p.username, userId === me.id));
