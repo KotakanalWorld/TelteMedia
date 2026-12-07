@@ -9,6 +9,15 @@
   const cluster = () => h("img", { class: "cluster-mini", src: "cluster.svg", alt: "clusters" });
   const price = (n) => h("span", { class: "gift-price" }, cluster(), String(n));
 
+  // The symbol of an upgraded gift is scattered over its backdrop. Only a short plain string is drawn, as text.
+  const SPOTS = [[8, 10, -14, 15], [46, 4, 10, 12], [80, 12, 18, 16], [24, 30, 8, 11], [64, 34, -12, 13], [90, 44, 12, 12],
+    [6, 52, 16, 13], [36, 62, -8, 15], [72, 66, 6, 11], [14, 82, -16, 14], [52, 88, 14, 12], [86, 84, -10, 15]];
+  function pattern(symbol) {
+    if (typeof symbol !== "string" || !symbol || symbol.length > 4) return null;
+    return h("div", { class: "gift-pattern", "aria-hidden": "true" }, SPOTS.map(([x, y, r, size]) =>
+      h("span", { style: "left:" + x + "%;top:" + y + "%;font-size:" + size + "px;transform:rotate(" + r + "deg)" }, symbol)));
+  }
+
   // One gift as a card. A gift that was upgraded shows its own look on a coloured backdrop.
   function card(g, extra) {
     const back = g.backdrop || null;
@@ -16,7 +25,7 @@
       ? (g.serial ? "#" + g.serial + (g.total ? " of " + g.total : "") : (g.left !== null && g.left !== undefined ? g.left + " left" : "Limited"))
       : null;
     return h("div", { class: "gift" + (g.upgraded ? " upgraded" : "") + (g.hidden ? " is-hidden" : ""), style: back ? "--back:" + back : null },
-      h("div", { class: "gift-art" }, h("img", { src: fileUrl("gifts", g.image), alt: g.name, loading: "lazy" })),
+      h("div", { class: "gift-art" }, pattern(g.upgraded && g.backdrop ? g.symbol : null), h("img", { src: fileUrl("gifts", g.image), alt: g.name, loading: "lazy" })),
       h("strong", {}, g.name),
       tag ? h("small", { class: "gift-tag" }, tag) : null,
       g.upgraded && g.look ? h("small", {}, g.look) : null,
@@ -31,7 +40,8 @@
     rpc("pinned_gift", { p_user: userId }).then((g) => {
       if (!g) return;
       layer.parentElement && layer.parentElement.classList.add("has-pin");
-      layer.append(h("div", { class: "pin-fly" }, h("img", { src: fileUrl("gifts", g.image), alt: "" })));
+      const glow = /^#[0-9a-fA-F]{6}$/.test(g.backdrop || "") ? g.backdrop : null;
+      layer.append(h("div", { class: "pin-fly" + (glow ? " glows" : ""), style: glow ? "--glow:" + glow : null }, h("img", { src: fileUrl("gifts", g.image), alt: "" })));
     }).catch(() => {});
     return layer;
   }
@@ -50,7 +60,7 @@
       g.from ? h("small", {}, "From @" + g.from) : null,
       h("small", {}, "Received " + day(g.at)),
       g.can_upgrade && shop.upgrades ? button("Upgrade for " + g.upgrade_price + " clusters", async () => {
-        if (!confirm("Upgrade for " + g.upgrade_price + " clusters? You get a random look and backdrop. This cannot be undone.")) return;
+        if (!confirm("Upgrade for " + g.upgrade_price + " clusters? You get a random look, glow colour and symbol. This cannot be undone.")) return;
         const n = await rpc("gift_upgrade", { p_id: g.id });
         d.close();
         toast("Upgraded: " + (n.look || "new look"));
@@ -246,7 +256,7 @@
     if (!g) return;
     // looks used by upgrades
     d.body.append(h("h3", {}, "Looks for upgrades"),
-      h("small", {}, "An upgrade picks one of these at random. A higher weight means it is more common. The backdrop colour is random too."),
+      h("small", {}, "An upgrade picks one of these at random. A higher weight means it is more common. The glow colour and the symbol on it are random too, and the rarer ones are harder to get."),
       ...(g.variants.length ? g.variants.map((x) => h("div", { class: "member" },
         h("img", { class: "gift-mini", src: fileUrl("gifts", x.image), alt: "" }), h("span", { class: "grow" }, x.name + " · weight " + x.weight),
         button("Delete", async () => { await rpc("gift_variant_delete", { p_id: x.id }); toast("Deleted"); d.close(); await reopen(g.id); }, "danger"))) : [h("small", {}, "No looks yet.")]));
@@ -319,7 +329,7 @@
     const back = /^#[0-9a-fA-F]{6}$/.test(g.backdrop || "") ? g.backdrop : null;
     return h("div", { class: "gift-message" },
       card({ image: g.image, name: g.name, kind: g.kind === "limited" ? "limited" : "regular", serial: g.serial, total: g.total,
-        upgraded: !!g.look, look: g.look, backdrop: back },
+        upgraded: !!g.look, look: g.look, backdrop: back, symbol: typeof g.symbol === "string" && g.symbol.length <= 4 ? g.symbol : null },
         h("small", { class: "gift-price" }, "Value: " + Number(g.price || 0) + " clusters")),
       h("small", { class: "gift-for" }, "Gift for @" + String(g.to || "").slice(0, 32)));
   }

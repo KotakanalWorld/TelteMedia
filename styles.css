@@ -292,8 +292,10 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .gift-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
 .gift { --back: var(--raised); display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center; padding: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); min-width: 0; }
 .gift strong { overflow-wrap: anywhere; font-size: 14px; }
-.gift-art { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: 10px; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--back) 70%, transparent), color-mix(in srgb, var(--back) 18%, var(--bg)) 80%); overflow: hidden; }
-.gift-art img { max-width: 80%; max-height: 80%; object-fit: contain; }
+.gift-art { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: 10px; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--back) 70%, transparent), color-mix(in srgb, var(--back) 18%, var(--bg)) 80%); overflow: hidden; }
+.gift-art img { position: relative; max-width: 80%; max-height: 80%; object-fit: contain; }
+.gift-pattern { position: absolute; inset: 0; pointer-events: none; color: color-mix(in srgb, var(--back) 35%, #fff); opacity: .38; overflow: hidden; }
+.gift-pattern span { position: absolute; line-height: 1; }
 .gift.upgraded { border-color: var(--back); box-shadow: 0 0 0 1px var(--back) inset; }
 .gift.is-hidden { opacity: .55; }
 .gift.tap { cursor: pointer; }
@@ -335,6 +337,7 @@ body.legal { height: auto; min-height: 100%; overflow: auto; }
 .profile-top.has-banner > .pin-layer { position: relative; inset: auto; border-radius: 0; }
 .profile-top.has-pin:not(.has-banner) { min-height: 170px; display: flex; flex-direction: column; justify-content: center; background: var(--raised); border-radius: 14px; overflow: hidden; }
 .pin-fly { position: absolute; left: 0; top: 0; width: 46px; height: 46px; animation: pin-x 7.3s linear infinite alternate, pin-y 4.9s linear infinite alternate; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .55)); }
+.pin-fly.glows { filter: drop-shadow(0 0 7px color-mix(in srgb, var(--glow) 90%, transparent)) drop-shadow(0 2px 5px rgba(0, 0, 0, .5)); }
 .pin-fly img { display: block; width: 100%; height: 100%; object-fit: contain; }
 @keyframes pin-x { from { left: 0; } to { left: calc(100% - 46px); } }
 @keyframes pin-y { from { top: 0; } to { top: calc(100% - 46px); } }
